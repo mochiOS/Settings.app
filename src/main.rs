@@ -483,12 +483,12 @@ impl SettingsApp {
     }
 
     fn page(groups: Vec<StackChild>) -> Box<dyn View + 'static> {
-        Box::new(
-            VStack::new()
-                .alignment(StackAlignment::Stretch)
-                .gap(StackGap::ExtraLarge)
-                .children(groups),
-        )
+        let sections = groups
+            .into_iter()
+            .fold(FormSections::new(), |sections, group| {
+                sections.section(group)
+            });
+        Box::new(sections)
     }
 
     fn field(value: State<String>, placeholder: &'static str) -> StackChild {
@@ -576,11 +576,14 @@ impl SettingsApp {
 
     fn detail_header(&self) -> StackChild {
         let section = Section::from_index(self.section.get());
-        VStack::new()
-            .alignment(StackAlignment::Stretch)
-            .gap(StackGap::ExtraSmall)
-            .child(Text::styled(section.label(), TextRole::TitleSmall))
-            .child(Self::secondary(section.description()))
+        Padding::symmetric(Theme::current().spacing.large, 0.0)
+            .content(
+                VStack::new()
+                    .alignment(StackAlignment::Stretch)
+                    .gap(StackGap::ExtraSmall)
+                    .child(Text::styled(section.label(), TextRole::TitleSmall))
+                    .child(Self::secondary(section.description())),
+            )
             .into_stack_child()
             .flex_shrink(0.0)
     }
@@ -2027,7 +2030,8 @@ impl SettingsApp {
                                 .gap(StackGap::ExtraLarge)
                                 .child(self.detail_header())
                                 .child(page),
-                        ),
+                        )
+                        .maximum_width(Theme::current().layout.content_max_width),
                     )
                     .layout()
                     .flex_grow(1.0)
@@ -2438,7 +2442,9 @@ mod layout_tests {
                     DrawCommand::FillRect { rect, color } if *rect == pane => Some(*color),
                     _ => None,
                 }), Some(theme.surface.pane_background));
-                assert_eq!(heading.origin.x, pane.origin.x + theme.spacing.extra_large);
+                let content_width = (pane.size.width - theme.spacing.extra_large * 2.)
+                    .min(theme.layout.content_max_width);
+                assert_eq!(heading.origin.x, pane.origin.x + (pane.size.width - content_width) / 2. + theme.spacing.large);
             }
         }
     }
@@ -2456,5 +2462,34 @@ mod layout_tests {
         assert_eq!(before_heading.origin.y - after_heading.origin.y, 12.0);
         assert_eq!(text_bounds(&before, "Settings", 0.0), text_bounds(&after, "Settings", 0.0));
         assert_eq!(app.current_preferences(), app.autosave.borrow().persisted);
+    }
+
+    #[test]
+    fn general_form_caps_line_lengths_and_aligns_headings_with_row_labels() {
+        let app = SettingsApp::from_preferences(Preferences::default());
+        for theme in [Theme::LIGHT, Theme::DARK] {
+            for width in [640., 800., 1040., 1600.] {
+                let (list, _) = paint(&app, width, &theme);
+                let start = theme.layout.compact_form_control_width;
+                let header = text_bounds(&list, "General", start);
+                let group = text_bounds(&list, "Device", start);
+                let label = text_bounds(&list, "Device Name", start);
+                assert_eq!(header.origin.x, group.origin.x);
+                assert_eq!(header.origin.x, label.origin.x);
+                let field = text_bounds(&list, "mochiOS", start);
+                assert!(field.origin.x >= label.origin.x);
+                assert!(field.origin.x + field.size.width <= width);
+                assert!(
+                    field.origin.x + field.size.width - label.origin.x
+                        <= theme.layout.content_max_width
+                );
+                if width == 640. {
+                    assert!(
+                        field.origin.y > label.origin.y + label.size.height,
+                        "narrow forms must place the field below its label"
+                    );
+                }
+            }
+        }
     }
 }
