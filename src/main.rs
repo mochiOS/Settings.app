@@ -294,7 +294,7 @@ impl Section {
         match self {
             Self::Account => "Users, passwords, and sign-in options",
             Self::General => "Device, language, region, date, and system information",
-            Self::Appearance => "Theme, buttons, symbols, wallpaper, and interface sizing",
+            Self::Appearance => "Theme, design system, symbols, motion, wallpaper, and interface sizing",
             Self::Input => "Keyboard, mouse, touchpad, and shortcuts",
             Self::Notifications => "Focus mode and application notification delivery",
             Self::Network => "Ethernet, Wi-Fi, addressing, DNS, and proxy",
@@ -380,8 +380,9 @@ struct SettingsApp {
     timezone: State<String>,
     automatic_time: State<bool>,
     appearance: State<usize>,
-    button_design: State<usize>,
+    design_system: State<usize>,
     symbols: State<usize>,
+    reduced_motion: State<bool>,
     accent: State<usize>,
     wallpaper: State<String>,
     ui_scale: State<f32>,
@@ -950,11 +951,11 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Button Style",
-                        "Choose the button design in ViewKit apps",
-                        self.segments("button-design", self.button_design.binding())
-                            .item(0, "Omochi")
-                            .item(1, "Material 3")
+                        "Design System",
+                        "Choose the appearance of the desktop and ViewKit apps",
+                        self.segments("design-system", self.design_system.binding())
+                            .item(0, "Material 3")
+                            .item(1, "Omochi")
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
@@ -963,9 +964,20 @@ impl SettingsApp {
                     Self::setting_row(
                         "Symbols",
                         "Choose the icon family in ViewKit apps",
-                        self.segments("symbols", self.symbols.binding())
-                            .item(0, "VK Symbols")
-                            .item(1, "Material")
+                        Picker::new(["Design default", "Material Symbols", "VK Symbols"]
+                            .get(self.symbols.get()).copied().unwrap_or("Design default"))
+                            .option("Design default", {
+                                let symbols = self.symbols.clone();
+                                move || symbols.set(0)
+                            })
+                            .option("Material Symbols", {
+                                let symbols = self.symbols.clone();
+                                move || symbols.set(1)
+                            })
+                            .option("VK Symbols", {
+                                let symbols = self.symbols.clone();
+                                move || symbols.set(2)
+                            })
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
@@ -975,11 +987,15 @@ impl SettingsApp {
                         "Accent Color",
                         "Color used for selected controls",
                         Picker::new(
-                            ["Blue", "Purple", "Pink", "Red", "Green", "Graphite"]
+                            ["Blue", "Purple", "Pink", "Red", "Green", "Graphite", "Design default"]
                                 .get(self.accent.get())
                                 .copied()
-                                .unwrap_or("Blue"),
+                                .unwrap_or("Design default"),
                         )
+                        .option("Design default", {
+                            let value = self.accent.clone();
+                            move || value.set(6)
+                        })
                         .option("Blue", {
                             let value = self.accent.clone();
                             move || value.set(0)
@@ -1008,6 +1024,11 @@ impl SettingsApp {
                             Theme::current().layout.form_control_width,
                             Theme::current().controls.height,
                         ),
+                    ),
+                    Self::setting_row(
+                        "Reduce Motion",
+                        "Show changes immediately in ViewKit controls and menus",
+                        self.switch("reduce-motion", self.reduced_motion.binding()),
                     ),
                 ],
             ),
@@ -1881,8 +1902,9 @@ impl SettingsApp {
             timezone: self.timezone.get(),
             automatic_time: self.automatic_time.get(),
             appearance: self.appearance.get(),
-            button_design: self.button_design.get(),
+            design_system: self.design_system.get(),
             symbols: self.symbols.get(),
+            reduced_motion: self.reduced_motion.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
             ui_scale: self.ui_scale.get(),
@@ -1958,8 +1980,9 @@ impl SettingsApp {
             timezone: State::new(preferences.timezone),
             automatic_time: State::new(preferences.automatic_time),
             appearance: State::new(preferences.appearance),
-            button_design: State::new(preferences.button_design),
+            design_system: State::new(preferences.design_system),
             symbols: State::new(preferences.symbols),
+            reduced_motion: State::new(preferences.reduced_motion),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
             ui_scale: State::new(preferences.ui_scale),

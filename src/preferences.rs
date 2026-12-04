@@ -4,12 +4,16 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use viewkit::prelude::{ButtonDesign, SymbolSet};
+use viewkit::prelude::{DesignSystem, SymbolSet};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-const BUTTON_DESIGNS: [ButtonDesign; 2] = [ButtonDesign::Omochi, ButtonDesign::Material3Expressive];
-const SYMBOL_SETS: [SymbolSet; 2] = [SymbolSet::VkSymbols, SymbolSet::MaterialSymbols];
+const DESIGNS: [DesignSystem; 2] = [DesignSystem::Material3Expressive, DesignSystem::Omochi];
+const SYMBOL_SETS: [Option<SymbolSet>; 3] = [
+    None,
+    Some(SymbolSet::MaterialSymbols),
+    Some(SymbolSet::VkSymbols),
+];
 
 #[cfg(target_os = "mochios")]
 const CONFIG_ROOT: &str = "/var/config";
@@ -26,8 +30,9 @@ pub(crate) struct Preferences {
     pub automatic_time: bool,
     pub appearance: usize,
     pub accent: usize,
-    pub button_design: usize,
+    pub design_system: usize,
     pub symbols: usize,
+    pub reduced_motion: bool,
     pub wallpaper: String,
     pub ui_scale: f32,
     pub font_size: f32,
@@ -60,9 +65,10 @@ impl Default for Preferences {
             timezone: String::from("Asia/Tokyo"),
             automatic_time: true,
             appearance: 2,
-            accent: 0,
-            button_design: 0,
+            accent: 6,
+            design_system: 0,
             symbols: 0,
+            reduced_motion: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
             ui_scale: 1.0,
             font_size: 13.0,
@@ -122,9 +128,9 @@ impl Preferences {
                 "timezone" => self.timezone = clean(value),
                 "automatic_time" => self.automatic_time = parse_bool(value, true),
                 "appearance" => self.appearance = parse_usize(value, 2, 2),
-                "accent" => self.accent = parse_usize(value, 0, 5),
-                "button_design" => {
-                    self.button_design = BUTTON_DESIGNS
+                "accent" => self.accent = parse_usize(value, 6, 6),
+                "design_system" => {
+                    self.design_system = DESIGNS
                         .iter()
                         .position(|design| design.config_value() == value.trim())
                         .unwrap_or_default();
@@ -132,9 +138,10 @@ impl Preferences {
                 "symbols" => {
                     self.symbols = SYMBOL_SETS
                         .iter()
-                        .position(|symbols| symbols.config_value() == value.trim())
+                        .position(|symbols| symbols.map_or("default", SymbolSet::config_value) == value.trim())
                         .unwrap_or_default();
                 }
+                "reduced_motion" => self.reduced_motion = parse_bool(value, false),
                 "wallpaper" => self.wallpaper = clean(value),
                 "ui_scale" => self.ui_scale = parse_f32(value, 1.0, 0.75, 2.0),
                 "font_size" => self.font_size = parse_f32(value, 13.0, 10.0, 24.0),
@@ -182,8 +189,9 @@ impl Preferences {
         }
         if self.appearance != previous.appearance
             || self.accent != previous.accent
-            || self.button_design != previous.button_design
+            || self.design_system != previous.design_system
             || self.symbols != previous.symbols
+            || self.reduced_motion != previous.reduced_motion
             || self.wallpaper != previous.wallpaper
             || self.ui_scale != previous.ui_scale
             || self.font_size != previous.font_size
@@ -259,20 +267,22 @@ impl Preferences {
     }
 
     fn appearance_config(&self) -> String {
-        let button_design = BUTTON_DESIGNS
-            .get(self.button_design)
+        let design_system = DESIGNS
+            .get(self.design_system)
             .copied()
             .unwrap_or_default();
-        let symbols = SYMBOL_SETS.get(self.symbols).copied().unwrap_or_default();
+        let symbols = SYMBOL_SETS.get(self.symbols).copied().flatten()
+            .map_or("default", SymbolSet::config_value);
         format!(
-            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\nbutton_design={}\nsymbols={}\n",
+            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\n",
             self.appearance,
             self.accent,
             single_line(&self.wallpaper),
             self.ui_scale,
             self.font_size,
-            button_design.config_value(),
-            symbols.config_value(),
+            design_system.config_value(),
+            symbols,
+            self.reduced_motion,
         )
     }
 }
@@ -488,14 +498,15 @@ mod tests {
     #[test]
     fn saving_theme_also_preserves_selected_providers() {
         let mut settings = Preferences::default();
-        settings.apply("appearance=1\nbutton_design=omochi\nsymbols=material\n");
+        settings.apply("appearance=1\ndesign_system=omochi\nsymbols=material\nreduced_motion=true\n");
         settings.appearance = 0;
 
         let mut reloaded = Preferences::default();
         reloaded.apply(&settings.appearance_config());
 
         assert_eq!(reloaded.appearance, 0);
-        assert_eq!(reloaded.button_design, 0);
+        assert_eq!(reloaded.design_system, 1);
         assert_eq!(reloaded.symbols, 1);
+        assert!(reloaded.reduced_motion);
     }
 }
