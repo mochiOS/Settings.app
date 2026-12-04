@@ -294,7 +294,7 @@ impl Section {
         match self {
             Self::Account => "Users, passwords, and sign-in options",
             Self::General => "Device, language, region, date, and system information",
-            Self::Appearance => "Theme, accent, wallpaper, and interface sizing",
+            Self::Appearance => "Theme, buttons, symbols, wallpaper, and interface sizing",
             Self::Input => "Keyboard, mouse, touchpad, and shortcuts",
             Self::Notifications => "Focus mode and application notification delivery",
             Self::Network => "Ethernet, Wi-Fi, addressing, DNS, and proxy",
@@ -380,6 +380,8 @@ struct SettingsApp {
     timezone: State<String>,
     automatic_time: State<bool>,
     appearance: State<usize>,
+    button_design: State<usize>,
+    symbols: State<usize>,
     accent: State<usize>,
     wallpaper: State<String>,
     ui_scale: State<f32>,
@@ -942,6 +944,28 @@ impl SettingsApp {
                             .item(0, "Light")
                             .item(1, "Dark")
                             .item(2, "System")
+                            .frame(
+                                Theme::current().layout.form_control_width,
+                                Theme::current().controls.height,
+                            ),
+                    ),
+                    Self::setting_row(
+                        "Button Style",
+                        "Choose the button design in ViewKit apps",
+                        self.segments("button-design", self.button_design.binding())
+                            .item(0, "Omochi")
+                            .item(1, "Material 3")
+                            .frame(
+                                Theme::current().layout.form_control_width,
+                                Theme::current().controls.height,
+                            ),
+                    ),
+                    Self::setting_row(
+                        "Symbols",
+                        "Choose the icon family in ViewKit apps",
+                        self.segments("symbols", self.symbols.binding())
+                            .item(0, "VK Symbols")
+                            .item(1, "Material")
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
@@ -1857,6 +1881,8 @@ impl SettingsApp {
             timezone: self.timezone.get(),
             automatic_time: self.automatic_time.get(),
             appearance: self.appearance.get(),
+            button_design: self.button_design.get(),
+            symbols: self.symbols.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
             ui_scale: self.ui_scale.get(),
@@ -1932,6 +1958,8 @@ impl SettingsApp {
             timezone: State::new(preferences.timezone),
             automatic_time: State::new(preferences.automatic_time),
             appearance: State::new(preferences.appearance),
+            button_design: State::new(preferences.button_design),
+            symbols: State::new(preferences.symbols),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
             ui_scale: State::new(preferences.ui_scale),
