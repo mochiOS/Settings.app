@@ -3,6 +3,7 @@ mod diagnostics;
 mod locale;
 mod preferences;
 mod privacy;
+mod security_status;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ use locale::Locale;
 use mochi_user_platform::mboot_wifi as wifi;
 use mochios_user_database::UserRecord;
 use preferences::Preferences;
+use security_status::SecurityStatus;
 use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
     prelude::*,
@@ -29,12 +31,13 @@ struct AutosaveState {
     failed: Option<Preferences>,
 }
 
-struct AutosaveLayer<C> {
+struct SettingsLayer<C> {
     content: C,
     snapshot: Preferences,
     state: Rc<RefCell<AutosaveState>>,
     status: State<String>,
     consent: State<bool>,
+    security: Option<SecurityStatus>,
 }
 
 struct AutoLoginSwitch {
@@ -147,12 +150,15 @@ impl View for AutoLoginSwitch {
     }
 }
 
-impl<C: View> View for AutosaveLayer<C> {
+impl<C: View> View for SettingsLayer<C> {
     fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
         self.content.measure(constraints, context)
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+        if self.security.as_ref().is_some_and(SecurityStatus::poll) {
+            context.request_redraw_in_at(bounds, Instant::now() + Duration::from_millis(120));
+        }
         self.content.paint(bounds, context);
         let now = Instant::now();
         let mut state = self.state.borrow_mut();
@@ -369,6 +375,8 @@ struct AssociationApplication {
 struct SettingsApp {
     diagnostics: diagnostics::Controller,
     privacy: privacy::Controller,
+    security_status: SecurityStatus,
+    security_visible: Cell<bool>,
     switch_interactions: RefCell<BTreeMap<String, SwitchInteractionState>>,
     slider_interactions: RefCell<BTreeMap<String, SliderInteractionState>>,
     segment_interactions: RefCell<BTreeMap<String, SegmentedControlInteractionState>>,
@@ -1604,14 +1612,13 @@ impl SettingsApp {
 
     fn security_page(&self) -> Box<dyn View + 'static> {
         let locale = self.locale();
-        let trust = Path::new("/var/lib/certificate/trust-a.json").exists()
-            || Path::new("/var/lib/certificate/trust-b.json").exists();
-        let revocations = Path::new("/var/lib/certificate/revocations-a.json").exists()
-            || Path::new("/var/lib/certificate/revocations-b.json").exists();
-        let grants = persistent_grant_count();
-        let events = fs::read_to_string("/var/log/audit.log")
-            .map(|text| text.lines().count())
-            .unwrap_or(0);
+        let status = self.security_status.snapshot();
+        let unconfirmed = if status.is_some() {
+            locale.text("Unavailable", "利用できません")
+        } else {
+            locale.text("Checking…", "確認中…")
+        };
+        let summary = status.unwrap_or_default();
         Self::page(vec![
             Self::group(
                 locale.text("Certificates", "証明書"),
@@ -1624,28 +1631,28 @@ impl SettingsApp {
                     Self::value_row(
                         locale.text("Installed Certificates", "インストール済みの証明書"),
                         "",
-                        if trust {
-                            locale.text("Trust database installed", "信頼データベースを導入済み")
-                        } else {
-                            locale.text("No trust snapshot", "信頼情報がありません")
+                        match summary.trust {
+                            Some(true) => locale.text("Trust database installed", "信頼データベースを導入済み"),
+                            Some(false) => locale.text("No trust snapshot", "信頼情報がありません"),
+                            None => unconfirmed,
                         },
                     ),
                     Self::value_row(
                         locale.text("Revocation Status", "失効情報"),
                         "",
-                        if revocations {
-                            locale.text("Database available", "データベースあり")
-                        } else {
-                            locale.text("Unavailable", "利用できません")
+                        match summary.revocations {
+                            Some(true) => locale.text("Database available", "データベースあり"),
+                            Some(false) => locale.text("Unavailable", "利用できません"),
+                            None => unconfirmed,
                         },
                     ),
                     Self::value_row(
                         locale.text("Trusted Root", "信頼されたルート証明書"),
                         "",
-                        if trust {
-                            "mochiOS Root"
-                        } else {
-                            locale.text("Not installed", "未インストール")
+                        match summary.trust {
+                            Some(true) => "mochiOS Root",
+                            Some(false) => locale.text("Not installed", "未インストール"),
+                            None => unconfirmed,
                         },
                     ),
                 ],
@@ -1656,7 +1663,9 @@ impl SettingsApp {
                     Self::value_row(
                         locale.text("Persistent Capabilities", "継続して許可された権限"),
                         locale.text("User-approved application capabilities", "ユーザーが許可したアプリの権限"),
-                        locale.quantity(grants, ("grant", "grants"), "件"),
+                        summary.grants.map_or_else(|| unconfirmed.into(), |grants| {
+                            locale.quantity(grants, ("grant", "grants"), "件")
+                        }),
                     ),
                     Self::setting_row(
                         locale.text("Unsigned Applications", "署名のないアプリ"),
@@ -1676,7 +1685,9 @@ impl SettingsApp {
                 vec![Self::value_row(
                     locale.text("Event History", "イベント履歴"),
                     locale.text("Recorded security and policy decisions", "セキュリティとポリシーの判断記録"),
-                    locale.quantity(events, ("event", "events"), "件"),
+                    summary.events.map_or_else(|| unconfirmed.into(), |events| {
+                        locale.quantity(events, ("event", "events"), "件")
+                    }),
                 )],
             ),
             Self::group(
@@ -2016,6 +2027,8 @@ impl SettingsApp {
         Self {
             diagnostics: diagnostics::Controller::new(),
             privacy: privacy::Controller::new(Locale::from_preference(&preferences.language)),
+            security_status: SecurityStatus::new(),
+            security_visible: Cell::new(false),
             switch_interactions: RefCell::new(BTreeMap::new()),
             slider_interactions: RefCell::new(BTreeMap::new()),
             segment_interactions: RefCell::new(BTreeMap::new()),
@@ -2127,7 +2140,13 @@ impl App for SettingsApp {
 
 impl SettingsApp {
     fn settings_view(&self) -> Box<dyn View> {
-        let page = match Section::from_index(self.section.get()) {
+        let section = Section::from_index(self.section.get());
+        let security_visible = section == Section::Security;
+        let was_security_visible = self.security_visible.replace(security_visible);
+        if security_visible && !was_security_visible {
+            self.security_status.refresh();
+        }
+        let page = match section {
             Section::Account => self.account_page(),
             Section::General => self.general_page(),
             Section::Appearance => self.appearance_page(),
@@ -2163,7 +2182,7 @@ impl SettingsApp {
         if !self.status.get().is_empty() {
             detail = detail.child(self.status_bar());
         }
-        Box::new(AutosaveLayer {
+        Box::new(SettingsLayer {
             content: NavigationSplitView::new(
                 Scroll::new(self.sidebar_scroll.clone())
                     .axis(ScrollAxis::Vertical)
@@ -2181,6 +2200,7 @@ impl SettingsApp {
             state: Rc::clone(&self.autosave),
             status: self.status.clone(),
             consent: self.diagnostics_consent.clone(),
+            security: security_visible.then(|| self.security_status.clone()),
         })
     }
 }
@@ -2401,12 +2421,6 @@ fn application_grants(executable: &str) -> Vec<String> {
     }
     grants.sort();
     grants
-}
-
-fn persistent_grant_count() -> usize {
-    fs::read_to_string(GRANTS_PATH)
-        .map(|text| text.lines().filter(|line| !line.is_empty()).count())
-        .unwrap_or(0)
 }
 
 fn revoke_application_grants(executable: &str) -> std::io::Result<usize> {
