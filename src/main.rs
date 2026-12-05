@@ -371,6 +371,7 @@ struct SettingsApp {
     section: State<usize>,
     search: State<String>,
     status: State<String>,
+    status_action: ButtonInteractionState,
     users: State<Vec<UserRecord>>,
     selected_user: State<usize>,
     new_name: State<String>,
@@ -601,24 +602,17 @@ impl SettingsApp {
     }
 
     fn status_bar(&self) -> StackChild {
-        let status = self.status.get();
-        let left = status;
-        Background::new()
-            .background(Rectangle::new().color(RectangleColor::Surface))
-            .content(
-                Padding::symmetric(
-                    Theme::current().spacing.medium,
-                    Theme::current().spacing.extra_small,
-                )
-                .content(
-                    HStack::new()
-                        .alignment(StackAlignment::Center)
-                        .distribution(StackDistribution::SpaceBetween)
-                        .child(Self::secondary(left))
-                        .child(Spacer::new()),
+        let status = self.status.clone();
+        let spacing = Theme::current().spacing;
+        Padding::symmetric(spacing.medium, spacing.small)
+            .content(HStack::new().distribution(StackDistribution::Center).child(
+                Snackbar::new(self.status.get()).action(
+                    Button::with_interaction_and_label(self.status_action.clone(), "Dismiss")
+                        .on_click(move || status.set(String::new())),
                 ),
-            )
-            .height(Theme::current().layout.status_bar_height)
+            ))
+            .into_stack_child()
+            .flex_shrink(0.0)
     }
 
     fn account_page(&self) -> Box<dyn View + 'static> {
@@ -2006,6 +2000,7 @@ impl SettingsApp {
             section: State::new(Section::General.index()),
             search: State::new(String::new()),
             status: State::new(String::new()),
+            status_action: ButtonInteractionState::new(),
             users: State::new(Vec::new()),
             selected_user: State::new(0),
             new_name: State::new(String::new()),
@@ -2514,6 +2509,28 @@ mod layout_tests {
                 if command.text == text && command.bounds.origin.x >= minimum_x => Some(command.bounds),
             _ => None,
         }).expect("expected text to be present in the layout")
+    }
+
+    #[test]
+    fn settings_feedback_remains_visible_until_its_dismiss_action_is_used() {
+        let app = SettingsApp::from_preferences(Preferences::default());
+        let message = "Unable to save settings: check access and try again.";
+        app.status.set(message.into());
+        let theme = Theme::MATERIAL_DARK;
+        let (_, nodes) = paint(&app, 640.0, &theme);
+        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Status
+            && node.label.as_deref() == Some(message)));
+        let dismiss = nodes.iter().find(|node| node.role == AccessibilityRole::Button
+            && node.label.as_deref() == Some("Dismiss")).expect("expected a keyboard-accessible dismiss action");
+        assert!(dismiss.focusable);
+
+        let bounds = Rect::new(0.0, 0.0, 640.0, 460.0);
+        let mut text = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        let view = Surface::app().content(app.settings_view());
+        view.handle_event(bounds, &ViewEvent::KeyboardFocusRequested { bounds: Some(dismiss.bounds) }, &mut context);
+        view.handle_event(bounds, &ViewEvent::KeyPressed { key: Key::Enter, modifiers: Default::default() }, &mut context);
+        assert!(app.status.get().is_empty());
     }
 
     #[test]
