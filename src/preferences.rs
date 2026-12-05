@@ -37,6 +37,7 @@ pub(crate) struct Preferences {
     pub reduced_motion: bool,
     pub prominent_window_controls: bool,
     pub show_button_boundaries: bool,
+    pub show_focus_feedback: bool,
     pub wallpaper: String,
     pub ui_scale: f32,
     pub font_size: f32,
@@ -75,6 +76,7 @@ impl Default for Preferences {
             reduced_motion: false,
             prominent_window_controls: false,
             show_button_boundaries: false,
+            show_focus_feedback: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
             ui_scale: 1.0,
             font_size: DEFAULT_FONT_SIZE,
@@ -154,6 +156,7 @@ impl Preferences {
                 "show_button_boundaries" => {
                     self.show_button_boundaries = parse_bool(value, false);
                 }
+                "show_focus_feedback" => self.show_focus_feedback = parse_bool(value, false),
                 "wallpaper" => self.wallpaper = clean(value),
                 "ui_scale" => self.ui_scale = parse_f32(value, 1.0, 0.75, 2.0),
                 "font_size" => self.font_size = parse_f32(value, 13.0, 10.0, 24.0),
@@ -206,6 +209,7 @@ impl Preferences {
             || self.reduced_motion != previous.reduced_motion
             || self.prominent_window_controls != previous.prominent_window_controls
             || self.show_button_boundaries != previous.show_button_boundaries
+            || self.show_focus_feedback != previous.show_focus_feedback
             || self.wallpaper != previous.wallpaper
             || self.ui_scale != previous.ui_scale
             || self.font_size != previous.font_size
@@ -288,7 +292,7 @@ impl Preferences {
         let symbols = SYMBOL_SETS.get(self.symbols).copied().flatten()
             .map_or("default", SymbolSet::config_value);
         format!(
-            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\nshow_button_boundaries={}\n",
+            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\nshow_button_boundaries={}\nshow_focus_feedback={}\n",
             self.appearance,
             self.accent,
             single_line(&self.wallpaper),
@@ -299,6 +303,7 @@ impl Preferences {
             self.reduced_motion,
             self.prominent_window_controls,
             self.show_button_boundaries,
+            self.show_focus_feedback,
         )
     }
 }
@@ -526,5 +531,23 @@ mod tests {
         assert!(reloaded.reduced_motion);
         assert!(reloaded.prominent_window_controls);
         assert!(reloaded.show_button_boundaries);
+    }
+}
+
+
+#[cfg(test)]
+mod focus_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn focus_feedback_is_explicit_opt_in_and_round_trips_in_appearance_settings() {
+        let mut preferences = Preferences::default();
+        assert!(!preferences.show_focus_feedback);
+        preferences.apply("show_focus_feedback=true");
+        let mut reloaded = Preferences::default();
+        reloaded.apply(&preferences.appearance_config());
+        assert!(reloaded.show_focus_feedback);
+        reloaded.apply("show_focus_feedback=unavailable");
+        assert!(!reloaded.show_focus_feedback);
     }
 }

@@ -471,6 +471,7 @@ struct SettingsApp {
     reduced_motion: State<bool>,
     prominent_window_controls: State<bool>,
     show_button_boundaries: State<bool>,
+    show_focus_feedback: State<bool>,
     accent: State<usize>,
     wallpaper: State<String>,
     ui_scale: State<f32>,
@@ -1119,6 +1120,7 @@ impl SettingsApp {
         let interface_scale = locale.text("Interface Scale", "表示倍率");
         let text_size = locale.text("Text Size", "文字サイズ");
         let reduce_motion = locale.text("Reduce Motion", "アニメーションを減らす");
+        let show_focus_feedback = locale.text("Show Keyboard Focus Information", "キーボードフォーカスの情報を表示");
         Self::page(vec![
             Self::group(
                 locale.text("Buttons", "ボタン"),
@@ -1175,6 +1177,18 @@ impl SettingsApp {
                     locale.text("Show changes immediately in ViewKit controls and menus.", "ボタンやメニューをすぐに切り替えます。"),
                     self.switch("reduce-motion", self.reduced_motion.binding())
                         .accessibility_label(reduce_motion),
+                )],
+            ),
+            Self::group(
+                locale.text("Keyboard Focus", "キーボードフォーカス"),
+                vec![Self::setting_row(
+                    show_focus_feedback,
+                    locale.text(
+                        "Show the focused control's name and state in the status bar.",
+                        "フォーカスがある操作部品の名前と状態をステータスバーに表示します。",
+                    ),
+                    self.switch("show-focus-feedback", self.show_focus_feedback.binding())
+                        .accessibility_label(show_focus_feedback),
                 )],
             ),
         ])
@@ -2060,6 +2074,7 @@ impl SettingsApp {
             reduced_motion: self.reduced_motion.get(),
             prominent_window_controls: self.prominent_window_controls.get(),
             show_button_boundaries: self.show_button_boundaries.get(),
+            show_focus_feedback: self.show_focus_feedback.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
             ui_scale: self.ui_scale.get(),
@@ -2141,6 +2156,7 @@ impl SettingsApp {
             reduced_motion: State::new(preferences.reduced_motion),
             prominent_window_controls: State::new(preferences.prominent_window_controls),
             show_button_boundaries: State::new(preferences.show_button_boundaries),
+            show_focus_feedback: State::new(preferences.show_focus_feedback),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
             ui_scale: State::new(preferences.ui_scale),
