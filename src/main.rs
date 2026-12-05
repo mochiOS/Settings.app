@@ -228,6 +228,7 @@ enum Section {
     Account,
     General,
     Appearance,
+    Accessibility,
     Input,
     Notifications,
     Network,
@@ -237,10 +238,11 @@ enum Section {
 }
 
 impl Section {
-    const PRIMARY: [Self; 6] = [
+    const PRIMARY: [Self; 7] = [
         Self::Account,
         Self::General,
         Self::Appearance,
+        Self::Accessibility,
         Self::Input,
         Self::Notifications,
         Self::Network,
@@ -258,6 +260,7 @@ impl Section {
             Self::Security => 6,
             Self::DefaultApps => 7,
             Self::Applications => 8,
+            Self::Accessibility => 9,
         }
     }
 
@@ -272,6 +275,7 @@ impl Section {
             6 => Self::Security,
             7 => Self::DefaultApps,
             8 => Self::Applications,
+            9 => Self::Accessibility,
             _ => Self::General,
         }
     }
@@ -281,6 +285,7 @@ impl Section {
             Self::Account => "Account",
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Accessibility => "Accessibility",
             Self::Input => "Input",
             Self::Notifications => "Notifications",
             Self::Network => "Network",
@@ -294,7 +299,8 @@ impl Section {
         match self {
             Self::Account => "Users, passwords, and sign-in options",
             Self::General => "Device, language, region, date, and system information",
-            Self::Appearance => "Theme, design system, symbols, motion, wallpaper, and interface sizing",
+            Self::Appearance => "Theme, design system, symbols, accent color, and wallpaper",
+            Self::Accessibility => "Larger window buttons, contrast, text size, interface scale, and reduce motion",
             Self::Input => "Keyboard, mouse, touchpad, and shortcuts",
             Self::Notifications => "Focus mode and application notification delivery",
             Self::Network => "Ethernet, Wi-Fi, addressing, DNS, and proxy",
@@ -308,6 +314,7 @@ impl Section {
         match self {
             Self::General => Some(SymbolName::Info),
             Self::Appearance => Some(SymbolName::Paintbrush),
+            Self::Accessibility => Some(SymbolName::Accessibility),
             Self::Input => Some(SymbolName::Keyboard),
             Self::Notifications => Some(SymbolName::Bell),
             Self::Network => Some(SymbolName::Network),
@@ -383,6 +390,7 @@ struct SettingsApp {
     design_system: State<usize>,
     symbols: State<usize>,
     reduced_motion: State<bool>,
+    prominent_window_controls: State<bool>,
     accent: State<usize>,
     wallpaper: State<String>,
     ui_scale: State<f32>,
@@ -1025,11 +1033,6 @@ impl SettingsApp {
                             Theme::current().controls.height,
                         ),
                     ),
-                    Self::setting_row(
-                        "Reduce Motion",
-                        "Show changes immediately in ViewKit controls and menus",
-                        self.switch("reduce-motion", self.reduced_motion.binding()),
-                    ),
                 ],
             ),
             Self::group(
@@ -1040,32 +1043,60 @@ impl SettingsApp {
                     Self::field(self.wallpaper.clone(), "Wallpaper path"),
                 )],
             ),
+        ])
+    }
+
+    fn accessibility_page(&self) -> Box<dyn View + 'static> {
+        let controls = Theme::current();
+        let slider_width = controls.layout.form_control_width;
+        let slider_height = controls.controls.height;
+        Self::page(vec![
             Self::group(
-                "Interface",
+                "Window Controls",
+                vec![Self::setting_row(
+                    "Larger Window Buttons",
+                    "Make minimize, maximize, and close easier to see and click.",
+                    self.switch(
+                        "prominent-window-controls",
+                        self.prominent_window_controls.binding(),
+                    )
+                    .accessibility_label("Larger Window Buttons"),
+                )],
+            ),
+            Self::group(
+                "Display",
                 vec![
                     Self::setting_row(
-                        "UI Scale",
-                        "Scale interface elements",
+                        "Interface Scale",
+                        format!(
+                            "{:.0}% · Resize text and controls together.",
+                            self.ui_scale.get() * 100.0,
+                        ),
                         self.slider("ui_scale", self.ui_scale.binding())
                             .range(0.75..=2.0)
                             .step(0.05)
-                            .frame(
-                                Theme::current().layout.form_control_width,
-                                Theme::current().controls.height,
-                            ),
+                            .accessibility_label("Interface Scale")
+                            .frame(slider_width, slider_height),
                     ),
                     Self::setting_row(
-                        "Font Size",
-                        "Default interface text size",
+                        "Text Size",
+                        format!("{:.0} px · Resize text in ViewKit apps.", self.font_size.get()),
                         self.slider("font_size", self.font_size.binding())
                             .range(10.0..=24.0)
                             .step(1.0)
-                            .frame(
-                                Theme::current().layout.form_control_width,
-                                Theme::current().controls.height,
-                            ),
+                            .accessibility_label("Text Size")
+                            .frame(slider_width, slider_height),
                     ),
                 ],
+            ),
+            Self::group(
+                "Motion",
+                vec![Self::setting_row(
+                    "Reduce Motion",
+                    "Show changes immediately in ViewKit controls and menus.",
+                    self.switch("reduce-motion", self.reduced_motion.binding())
+                        .accessibility_label("Reduce Motion"),
+                )],
             ),
         ])
     }
@@ -1905,6 +1936,7 @@ impl SettingsApp {
             design_system: self.design_system.get(),
             symbols: self.symbols.get(),
             reduced_motion: self.reduced_motion.get(),
+            prominent_window_controls: self.prominent_window_controls.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
             ui_scale: self.ui_scale.get(),
@@ -1983,6 +2015,7 @@ impl SettingsApp {
             design_system: State::new(preferences.design_system),
             symbols: State::new(preferences.symbols),
             reduced_motion: State::new(preferences.reduced_motion),
+            prominent_window_controls: State::new(preferences.prominent_window_controls),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
             ui_scale: State::new(preferences.ui_scale),
@@ -2060,6 +2093,7 @@ impl SettingsApp {
             Section::Account => self.account_page(),
             Section::General => self.general_page(),
             Section::Appearance => self.appearance_page(),
+            Section::Accessibility => self.accessibility_page(),
             Section::Input => self.input_page(),
             Section::Notifications => self.notifications_page(),
             Section::Network => self.network_page(),
@@ -2498,6 +2532,71 @@ mod layout_tests {
                 assert_eq!(heading.origin.x, pane.origin.x + (pane.size.width - content_width) / 2. + theme.spacing.large);
             }
         }
+    }
+
+    #[test]
+    fn accessibility_is_searchable_and_its_window_switch_has_a_keyboard_label() {
+        for query in ["accessibility", "contrast", "window buttons", "text size", "reduce motion"] {
+            assert!(section_matches_search(Section::Accessibility, query));
+        }
+        let app = SettingsApp::from_preferences(Preferences::default());
+        app.section.set(Section::Accessibility.index());
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for width in [640.0, 1040.0] {
+                let (list, nodes) = paint(&app, width, &theme);
+                text_bounds(&list, "Larger Window Buttons", 0.0);
+                let control = nodes.iter().find(|node|
+                    node.role == AccessibilityRole::Switch
+                        && node.label.as_deref() == Some("Larger Window Buttons")
+                ).expect("expected a named window-control switch");
+                assert!(control.focusable);
+                assert_eq!(control.checked, Some(app.prominent_window_controls.get()));
+                assert!(control.bounds.origin.x + control.bounds.size.width <= width);
+            }
+            app.prominent_window_controls.set(true);
+            assert!(app.current_preferences().prominent_window_controls);
+        }
+    }
+
+    #[test]
+    fn window_buttons_setting_can_be_changed_using_only_the_keyboard() {
+        use viewkit::{
+            event::EventDispatcher,
+            platform::{KeyModifiers, PlatformEvent},
+        };
+
+        let app = SettingsApp::from_preferences(Preferences::default());
+        app.section.set(Section::Accessibility.index());
+        let view = Surface::app().content(app.settings_view());
+        let theme = Theme::MATERIAL_LIGHT;
+        let bounds = Rect::new(0.0, 0.0, 1040.0, 700.0);
+        let mut list = DisplayList::new();
+        let mut nodes = Vec::new();
+        let mut text = TextMeasurer::new();
+        view.paint(
+            bounds,
+            &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                .with_viewport_bounds(bounds)
+                .with_accessibility_nodes(&mut nodes),
+        );
+        let position = nodes
+            .iter()
+            .filter(|node| node.focusable && node.enabled)
+            .position(|node| node.label.as_deref() == Some("Larger Window Buttons"))
+            .unwrap();
+        let mut dispatcher = EventDispatcher::new();
+        let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+        dispatcher.dispatch(&view, bounds, &PlatformEvent::Focused(true), &mut events);
+        dispatcher.set_accessibility_nodes(&nodes);
+        for key in std::iter::repeat_n(Key::Tab, position + 1).chain([Key::Space]) {
+            dispatcher.dispatch(
+                &view,
+                bounds,
+                &PlatformEvent::KeyPressed { key, modifiers: KeyModifiers::default() },
+                &mut events,
+            );
+        }
+        assert!(app.current_preferences().prominent_window_controls);
     }
 
     #[test]
