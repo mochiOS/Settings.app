@@ -28,7 +28,7 @@ impl Controller {
         #[cfg(target_os = "mochios")]
         let root = std::path::PathBuf::from("/system/resources/legal");
         #[cfg(not(target_os = "mochios"))]
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../installer/legal");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../installer/legal");
         let documents = Documents::load(&root).ok();
         #[cfg(target_os = "mochios")]
         let loaded = ConsentStore::system().load();
