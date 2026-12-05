@@ -605,6 +605,7 @@ impl SettingsApp {
             let page_scroll = self.page_scroll.clone();
             let mut item = SidebarItem::new(section.label(locale))
                 .reserve_symbol_space()
+                .wrap_label()
                 .selected(selected);
             if let Some(symbol) = section.symbol() {
                 item = item.symbol(symbol);
