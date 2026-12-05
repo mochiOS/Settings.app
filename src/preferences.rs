@@ -34,6 +34,7 @@ pub(crate) struct Preferences {
     pub symbols: usize,
     pub reduced_motion: bool,
     pub prominent_window_controls: bool,
+    pub show_button_boundaries: bool,
     pub wallpaper: String,
     pub ui_scale: f32,
     pub font_size: f32,
@@ -71,6 +72,7 @@ impl Default for Preferences {
             symbols: 0,
             reduced_motion: false,
             prominent_window_controls: false,
+            show_button_boundaries: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
             ui_scale: 1.0,
             font_size: 13.0,
@@ -147,6 +149,9 @@ impl Preferences {
                 "prominent_window_controls" => {
                     self.prominent_window_controls = parse_bool(value, false);
                 }
+                "show_button_boundaries" => {
+                    self.show_button_boundaries = parse_bool(value, false);
+                }
                 "wallpaper" => self.wallpaper = clean(value),
                 "ui_scale" => self.ui_scale = parse_f32(value, 1.0, 0.75, 2.0),
                 "font_size" => self.font_size = parse_f32(value, 13.0, 10.0, 24.0),
@@ -198,6 +203,7 @@ impl Preferences {
             || self.symbols != previous.symbols
             || self.reduced_motion != previous.reduced_motion
             || self.prominent_window_controls != previous.prominent_window_controls
+            || self.show_button_boundaries != previous.show_button_boundaries
             || self.wallpaper != previous.wallpaper
             || self.ui_scale != previous.ui_scale
             || self.font_size != previous.font_size
@@ -280,7 +286,7 @@ impl Preferences {
         let symbols = SYMBOL_SETS.get(self.symbols).copied().flatten()
             .map_or("default", SymbolSet::config_value);
         format!(
-            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\n",
+            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\nshow_button_boundaries={}\n",
             self.appearance,
             self.accent,
             single_line(&self.wallpaper),
@@ -290,6 +296,7 @@ impl Preferences {
             symbols,
             self.reduced_motion,
             self.prominent_window_controls,
+            self.show_button_boundaries,
         )
     }
 }
@@ -505,7 +512,7 @@ mod tests {
     #[test]
     fn saving_theme_also_preserves_selected_providers() {
         let mut settings = Preferences::default();
-        settings.apply("appearance=1\ndesign_system=omochi\nsymbols=material\nreduced_motion=true\nprominent_window_controls=true\n");
+        settings.apply("appearance=1\ndesign_system=omochi\nsymbols=material\nreduced_motion=true\nprominent_window_controls=true\nshow_button_boundaries=true\n");
         settings.appearance = 0;
 
         let mut reloaded = Preferences::default();
@@ -516,5 +523,6 @@ mod tests {
         assert_eq!(reloaded.symbols, 1);
         assert!(reloaded.reduced_motion);
         assert!(reloaded.prominent_window_controls);
+        assert!(reloaded.show_button_boundaries);
     }
 }

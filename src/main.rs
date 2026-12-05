@@ -300,7 +300,7 @@ impl Section {
             Self::Account => "Users, passwords, and sign-in options",
             Self::General => "Device, language, region, date, and system information",
             Self::Appearance => "Theme, design system, symbols, accent color, and wallpaper",
-            Self::Accessibility => "Larger window buttons, contrast, text size, interface scale, and reduce motion",
+            Self::Accessibility => "Button boundaries, larger window buttons, contrast, text size, interface scale, and reduce motion",
             Self::Input => "Keyboard, mouse, touchpad, and shortcuts",
             Self::Notifications => "Focus mode and application notification delivery",
             Self::Network => "Ethernet, Wi-Fi, addressing, DNS, and proxy",
@@ -391,6 +391,7 @@ struct SettingsApp {
     symbols: State<usize>,
     reduced_motion: State<bool>,
     prominent_window_controls: State<bool>,
+    show_button_boundaries: State<bool>,
     accent: State<usize>,
     wallpaper: State<String>,
     ui_scale: State<f32>,
@@ -1052,16 +1053,24 @@ impl SettingsApp {
         let slider_height = controls.controls.height;
         Self::page(vec![
             Self::group(
-                "Window Controls",
-                vec![Self::setting_row(
-                    "Larger Window Buttons",
-                    "Make minimize, maximize, and close easier to see and click.",
-                    self.switch(
-                        "prominent-window-controls",
-                        self.prominent_window_controls.binding(),
-                    )
-                    .accessibility_label("Larger Window Buttons"),
-                )],
+                "Buttons",
+                vec![
+                    Self::setting_row(
+                        "Larger Window Buttons",
+                        "Make minimize, maximize, and close easier to see and click.",
+                        self.switch(
+                            "prominent-window-controls",
+                            self.prominent_window_controls.binding(),
+                        )
+                        .accessibility_label("Larger Window Buttons"),
+                    ),
+                    Self::setting_row(
+                        "Show Button Boundaries",
+                        "Outline buttons even when the pointer is away.",
+                        self.switch("show-button-boundaries", self.show_button_boundaries.binding())
+                            .accessibility_label("Show Button Boundaries"),
+                    ),
+                ],
             ),
             Self::group(
                 "Display",
@@ -1937,6 +1946,7 @@ impl SettingsApp {
             symbols: self.symbols.get(),
             reduced_motion: self.reduced_motion.get(),
             prominent_window_controls: self.prominent_window_controls.get(),
+            show_button_boundaries: self.show_button_boundaries.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
             ui_scale: self.ui_scale.get(),
@@ -2016,6 +2026,7 @@ impl SettingsApp {
             symbols: State::new(preferences.symbols),
             reduced_motion: State::new(preferences.reduced_motion),
             prominent_window_controls: State::new(preferences.prominent_window_controls),
+            show_button_boundaries: State::new(preferences.show_button_boundaries),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
             ui_scale: State::new(preferences.ui_scale),
@@ -2535,8 +2546,8 @@ mod layout_tests {
     }
 
     #[test]
-    fn accessibility_is_searchable_and_its_window_switch_has_a_keyboard_label() {
-        for query in ["accessibility", "contrast", "window buttons", "text size", "reduce motion"] {
+    fn accessibility_is_searchable_and_its_button_switches_have_keyboard_labels() {
+        for query in ["accessibility", "contrast", "window buttons", "button boundaries", "text size", "reduce motion"] {
             assert!(section_matches_search(Section::Accessibility, query));
         }
         let app = SettingsApp::from_preferences(Preferences::default());
@@ -2544,14 +2555,18 @@ mod layout_tests {
         for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
             for width in [640.0, 1040.0] {
                 let (list, nodes) = paint(&app, width, &theme);
-                text_bounds(&list, "Larger Window Buttons", 0.0);
-                let control = nodes.iter().find(|node|
-                    node.role == AccessibilityRole::Switch
-                        && node.label.as_deref() == Some("Larger Window Buttons")
-                ).expect("expected a named window-control switch");
-                assert!(control.focusable);
-                assert_eq!(control.checked, Some(app.prominent_window_controls.get()));
-                assert!(control.bounds.origin.x + control.bounds.size.width <= width);
+                for (label, checked) in [
+                    ("Larger Window Buttons", app.prominent_window_controls.get()),
+                    ("Show Button Boundaries", app.show_button_boundaries.get()),
+                ] {
+                    text_bounds(&list, label, 0.0);
+                    let control = nodes.iter().find(|node|
+                        node.role == AccessibilityRole::Switch && node.label.as_deref() == Some(label)
+                    ).expect("expected a named button switch");
+                    assert!(control.focusable);
+                    assert_eq!(control.checked, Some(checked));
+                    assert!(control.bounds.origin.x + control.bounds.size.width <= width);
+                }
             }
             app.prominent_window_controls.set(true);
             assert!(app.current_preferences().prominent_window_controls);
@@ -2560,6 +2575,19 @@ mod layout_tests {
 
     #[test]
     fn window_buttons_setting_can_be_changed_using_only_the_keyboard() {
+        let preferences = toggle_button_setting_with_keyboard("Larger Window Buttons");
+        assert!(preferences.prominent_window_controls);
+        assert!(!preferences.show_button_boundaries);
+    }
+
+    #[test]
+    fn button_boundaries_can_be_enabled_using_only_the_keyboard() {
+        let preferences = toggle_button_setting_with_keyboard("Show Button Boundaries");
+        assert!(preferences.show_button_boundaries);
+        assert!(!preferences.prominent_window_controls);
+    }
+
+    fn toggle_button_setting_with_keyboard(label: &str) -> Preferences {
         use viewkit::{
             event::EventDispatcher,
             platform::{KeyModifiers, PlatformEvent},
@@ -2582,7 +2610,7 @@ mod layout_tests {
         let position = nodes
             .iter()
             .filter(|node| node.focusable && node.enabled)
-            .position(|node| node.label.as_deref() == Some("Larger Window Buttons"))
+            .position(|node| node.label.as_deref() == Some(label))
             .unwrap();
         let mut dispatcher = EventDispatcher::new();
         let mut events = EventContext::new(&theme, &theme.typography, &mut text);
@@ -2596,7 +2624,7 @@ mod layout_tests {
                 &mut events,
             );
         }
-        assert!(app.current_preferences().prominent_window_controls);
+        app.current_preferences()
     }
 
     #[test]
