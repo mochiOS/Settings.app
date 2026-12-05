@@ -654,7 +654,13 @@ impl SettingsApp {
         if primary.is_empty() && system.is_empty() {
             content = content.child(Self::secondary(locale.text("No matching settings", "該当する設定はありません")));
         }
-        content.into_stack_child()
+        let theme = Theme::current();
+        let scrollbar_gutter =
+            theme.scrollbar.thickness + theme.scrollbar.inset
+                + theme.scrollbar.horizontal_offset + theme.spacing.extra_small;
+        Padding::only(0.0, scrollbar_gutter, 0.0, 0.0)
+            .content(content)
+            .into_stack_child()
     }
 
     fn detail_header(&self) -> StackChild {
@@ -2514,6 +2520,39 @@ mod layout_tests {
                 if command.text == text && command.bounds.origin.x >= minimum_x => Some(command.bounds),
             _ => None,
         }).expect("expected text to be present in the layout")
+    }
+
+    #[test]
+    fn sidebar_scrollbar_leaves_a_gap_beside_search_and_navigation() {
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for locale in Locale::AVAILABLE {
+                let app = app_in(locale);
+                app.section.set(Section::Accessibility.index());
+                let (paint, nodes) = paint(&app, 860.0, &theme);
+                let sidebar_limit = theme.layout.navigation_sidebar_width;
+                let scrollbar = paint.commands().iter().find_map(|command| match command {
+                    DrawCommand::FillRoundedRect { rect, color, .. }
+                        if *color == theme.scrollbar.thumb_color && rect.origin.x < sidebar_limit
+                            && rect.size.height > rect.size.width => Some(*rect),
+                    _ => None,
+                }).expect("the short Settings sidebar must scroll");
+                let search = nodes.iter().find(|node|
+                    node.role == AccessibilityRole::TextField && node.bounds.origin.x < sidebar_limit
+                ).expect("the sidebar search field");
+                let selected = nodes.iter().find(|node| node.role == AccessibilityRole::Button
+                    && node.label.as_deref() == Some(Section::Accessibility.label(locale))
+                    && node.bounds.origin.x < sidebar_limit
+                ).expect("the selected accessibility navigation row");
+                for node in [search, selected] {
+                    let right = node.bounds.origin.x + node.bounds.size.width;
+                    assert!(
+                        right + theme.spacing.extra_small <= scrollbar.origin.x + 0.01,
+                        "control ends at {right}, scrollbar begins at {}",
+                        scrollbar.origin.x,
+                    );
+                }
+            }
+        }
     }
 
     #[test]
