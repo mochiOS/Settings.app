@@ -447,6 +447,7 @@ struct SettingsApp {
     network_loaded: Cell<bool>,
     notifications_loaded: Cell<bool>,
     section: State<usize>,
+    section_interactions: [ButtonInteractionState; Section::PRIMARY.len() + Section::SYSTEM.len()],
     search: State<String>,
     status: State<String>,
     status_action: ButtonInteractionState,
@@ -619,7 +620,10 @@ impl SettingsApp {
             let search_state = self.search.clone();
             let application_detail = self.application_detail_open.clone();
             let page_scroll = self.page_scroll.clone();
-            let mut item = SidebarItem::new(section.label(locale))
+            let mut item = SidebarItem::with_interaction(
+                self.section_interactions[section.index()].clone(),
+                section.label(locale),
+            )
                 .reserve_symbol_space()
                 .wrap_label()
                 .selected(selected);
@@ -2132,6 +2136,7 @@ impl SettingsApp {
             network_loaded: Cell::new(false),
             notifications_loaded: Cell::new(false),
             section: State::new(Section::General.index()),
+            section_interactions: std::array::from_fn(|_| ButtonInteractionState::new()),
             search: State::new(String::new()),
             status: State::new(String::new()),
             status_action: ButtonInteractionState::new(),
@@ -2550,6 +2555,55 @@ mod layout_tests {
                 if command.text == text && command.bounds.origin.x >= minimum_x => Some(command.bounds),
             _ => None,
         }).expect("expected text to be present in the layout")
+    }
+
+    #[test]
+    fn settings_navigation_keeps_keyboard_focus_after_rebuild() {
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for locale in Locale::AVAILABLE {
+                let app = app_in(locale);
+                let label = Section::Accessibility.label(locale);
+                let navigation_row = |width| {
+                    let (_, nodes) = paint(&app, width, &theme);
+                    nodes.into_iter().find(|node| {
+                        node.role == AccessibilityRole::Button && node.label.as_deref() == Some(label)
+                    }).expect("accessibility navigation row")
+                };
+                let original = navigation_row(1040.0);
+                assert!(original.focusable && !original.focused && !original.selected);
+
+                let bounds = Rect::new(0.0, 0.0, 1040.0, 460.0);
+                let mut text = TextMeasurer::new();
+                let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+                Surface::app().content(app.settings_view()).handle_event(
+                    bounds,
+                    &ViewEvent::KeyboardFocusRequested { bounds: Some(original.bounds) },
+                    &mut events,
+                );
+
+                let reflowed = navigation_row(860.0);
+                assert!(original.identity.is_some());
+                assert_eq!(reflowed.identity, original.identity);
+                assert!(reflowed.focused && !reflowed.selected);
+
+                let bounds = Rect::new(0.0, 0.0, 860.0, 460.0);
+                let view = Surface::app().content(app.settings_view());
+                view.handle_event(
+                    bounds,
+                    &ViewEvent::KeyPressed { key: Key::Enter, modifiers: Default::default() },
+                    &mut events,
+                );
+                view.handle_event(
+                    bounds,
+                    &ViewEvent::KeyReleased { key: Key::Enter, modifiers: Default::default() },
+                    &mut events,
+                );
+                assert_eq!(app.section.get(), Section::Accessibility.index());
+                let selected = navigation_row(860.0);
+                assert_eq!(selected.identity, original.identity);
+                assert!(selected.focused && selected.selected);
+            }
+        }
     }
 
     #[test]
