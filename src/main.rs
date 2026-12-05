@@ -16,7 +16,7 @@ use appcore::document::{AssociationRoles, DocumentIconFormat, DocumentIconResolv
 use locale::Locale;
 use mochi_user_platform::mboot_wifi as wifi;
 use mochios_user_database::UserRecord;
-use preferences::Preferences;
+use preferences::{DEFAULT_FONT_SIZE, Preferences};
 use security_status::SecurityStatus;
 use viewkit::{
     dispatch::UiSubscription,
@@ -26,6 +26,21 @@ use viewkit::{
 };
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(450);
+
+fn navigation_scrollbar_gutter(theme: &Theme) -> f32 {
+    theme.scrollbar.thickness + theme.scrollbar.inset
+        + theme.scrollbar.horizontal_offset + theme.spacing.extra_small
+}
+
+fn navigation_preferred_width(theme: &Theme, font_size: f32) -> f32 {
+    let base = theme.layout.navigation_sidebar_width;
+    // Only reserve more room for labels and search text. Icons, spacing and
+    // scrollbar dimensions remain governed by the interface scale.
+    let fixed = navigation_scrollbar_gutter(theme) + 3.0 * theme.spacing.medium
+        + 2.0 * theme.list.row_padding + theme.layout.list_leading_size;
+    let text_extra = (font_size / DEFAULT_FONT_SIZE - 1.0).max(0.0);
+    base + (base - fixed).max(0.0) * text_extra
+}
 
 struct AutosaveState {
     persisted: Preferences,
@@ -655,10 +670,7 @@ impl SettingsApp {
             content = content.child(Self::secondary(locale.text("No matching settings", "該当する設定はありません")));
         }
         let theme = Theme::current();
-        let scrollbar_gutter =
-            theme.scrollbar.thickness + theme.scrollbar.inset
-                + theme.scrollbar.horizontal_offset + theme.spacing.extra_small;
-        Padding::only(0.0, scrollbar_gutter, 0.0, 0.0)
+        Padding::only(0.0, navigation_scrollbar_gutter(&theme), 0.0, 0.0)
             .content(content)
             .into_stack_child()
     }
@@ -2244,6 +2256,8 @@ impl SettingsApp {
         if !self.status.get().is_empty() {
             detail = detail.child(self.status_bar());
         }
+        let theme = Theme::current();
+        let preferred_sidebar = navigation_preferred_width(&theme, self.font_size.get());
         Box::new(SettingsLayer {
             content: NavigationSplitView::new(
                 Scroll::new(self.sidebar_scroll.clone())
@@ -2252,11 +2266,11 @@ impl SettingsApp {
                 detail,
             )
             .flexible_sidebar(
-                Theme::current().layout.compact_form_control_width,
-                Theme::current().layout.navigation_sidebar_width,
-                Theme::current().layout.navigation_sidebar_width,
+                theme.layout.compact_form_control_width,
+                preferred_sidebar,
+                preferred_sidebar,
             )
-            .minimum_detail_width(Theme::current().layout.form_width)
+            .minimum_detail_width(theme.layout.form_width)
             .shows_divider(false),
             snapshot: self.current_preferences(),
             state: Rc::clone(&self.autosave),
@@ -2551,6 +2565,33 @@ mod layout_tests {
                         scrollbar.origin.x,
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn accessibility_text_size_widens_navigation_at_desktop_widths() {
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            assert_eq!(navigation_preferred_width(&theme, DEFAULT_FONT_SIZE), theme.layout.navigation_sidebar_width);
+            for locale in Locale::AVAILABLE {
+                let app = app_in(locale);
+                app.section.set(Section::Accessibility.index());
+                let rendered_sidebar = |font_size, viewport| {
+                    app.font_size.set(font_size);
+                    let (_, nodes) = paint(&app, viewport, &theme);
+                    let selected = nodes.into_iter().find(|node| {
+                        node.role == AccessibilityRole::Button
+                            && node.selected
+                            && node.label.as_deref() == Some(Section::Accessibility.label(locale))
+                    }).expect("settings navigation remains visible and selectable");
+                    selected.bounds.origin.x + selected.bounds.size.width
+                };
+                let normal = rendered_sidebar(DEFAULT_FONT_SIZE, 928.0);
+                let enlarged = rendered_sidebar(24.0, 928.0);
+                let narrowed = rendered_sidebar(24.0, 640.0);
+                assert!(enlarged > normal + 30.0);
+                assert!(enlarged <= 928.0 - theme.layout.form_width);
+                assert!(narrowed < enlarged);
             }
         }
     }

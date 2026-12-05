@@ -8,6 +8,8 @@ use viewkit::prelude::{DesignSystem, SymbolSet};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) const DEFAULT_FONT_SIZE: f32 = 13.0;
+
 const DESIGNS: [DesignSystem; 2] = [DesignSystem::Material3Expressive, DesignSystem::Omochi];
 const SYMBOL_SETS: [Option<SymbolSet>; 3] = [
     None,
@@ -75,7 +77,7 @@ impl Default for Preferences {
             show_button_boundaries: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
             ui_scale: 1.0,
-            font_size: 13.0,
+            font_size: DEFAULT_FONT_SIZE,
             keyboard_layout: 1,
             repeat_delay: 0.5,
             repeat_rate: 30.0,
