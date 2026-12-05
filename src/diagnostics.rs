@@ -164,9 +164,9 @@ impl Controller {
             let report = model.report.clone().unwrap();
             let reopen = self.clone();
             let detail = self.clone();
-            api::crash_dialog(
-                &report.clone(),
-                model.count,
+            api::crash_dialog_with_text(
+                crash_prompt_text(&report.summary.name, model.count, locale),
+                report.summary.package_id.is_some(),
                 move || reopen.reopen(report.clone(), locale),
                 move || {
                     let mut m = detail.0.model.get();
@@ -274,6 +274,28 @@ impl Controller {
     }
 }
 
+fn crash_prompt_text(name: &str, count: usize, locale: Locale) -> api::CrashDialogText {
+    let (heading, message) = match locale {
+        Locale::English => (
+            format!("{name} closed unexpectedly"),
+            format!("This device has {}. You can view the details or reopen the application.",
+                locale.quantity(count, ("crash report", "crash reports"), "")),
+        ),
+        Locale::Japanese => (
+            format!("{name} が予期せず終了しました"),
+            format!("このデバイスに{count}件のクラッシュレポートが保存されています。詳細を表示するか、アプリを再起動できます。"),
+        ),
+    };
+    api::CrashDialogText {
+        accessibility_label: locale.text("Application crash report", "アプリのクラッシュレポート"),
+        heading,
+        message,
+        details: locale.text("Details", "詳細"),
+        reopen: locale.text("Reopen", "再起動"),
+        close: locale.text("Close", "閉じる"),
+    }
+}
+
 fn time_label(seconds: Option<u64>, locale: Locale) -> String {
     let unavailable = locale.text("Time unavailable", "時刻を取得できません");
     let Some(seconds) = seconds else {
@@ -353,5 +375,35 @@ impl App for CrashApp {
     }
     fn body(&self, _context: &ViewContext) -> Self::Body {
         self.controller.view(self.locale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+    #[test]
+    fn translated_crash_copy_uses_the_shared_dialog_and_keeps_its_actions() {
+        for locale in Locale::AVAILABLE {
+            let text = crash_prompt_text("Example", 2, locale);
+            let label = text.accessibility_label;
+            let details = text.details;
+            let reopen = text.reopen;
+            let close = text.close;
+            let dialog = api::crash_dialog_with_text(text, false, || {}, || {}, || {});
+            let theme = Theme::MATERIAL_DARK;
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            let mut nodes = Vec::new();
+            let bounds = Rect::new(0.0, 0.0, 640.0, 480.0);
+            dialog.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                .with_accessibility_nodes(&mut nodes));
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Dialog && node.label.as_deref() == Some(label)));
+            for (name, enabled) in [(details, true), (reopen, false), (close, true)] {
+                assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Button
+                    && node.label.as_deref() == Some(name) && node.enabled == enabled));
+            }
+        }
     }
 }
