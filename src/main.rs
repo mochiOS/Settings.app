@@ -1,5 +1,6 @@
 mod accounts;
 mod diagnostics;
+mod locale;
 mod preferences;
 mod privacy;
 
@@ -10,6 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use locale::Locale;
 use mochi_user_platform::mboot_wifi as wifi;
 use mochios_user_database::UserRecord;
 use preferences::Preferences;
@@ -55,6 +57,7 @@ struct NotificationPreferenceSwitch {
     enabled: State<bool>,
     target: NotificationSwitchTarget,
     status: State<String>,
+    locale: Locale,
 }
 
 impl View for NotificationPreferenceSwitch {
@@ -108,8 +111,8 @@ impl View for NotificationPreferenceSwitch {
             }
             Err(error) => {
                 self.enabled.set(previous);
-                self.status
-                    .set(format!("Unable to change notification settings: {error:?}"));
+                let message = self.locale.text("Unable to change notification settings:", "通知設定を変更できませんでした。");
+                self.status.set(format!("{message} {error:?}"));
             }
         }
         result
@@ -181,7 +184,8 @@ impl<C: View> View for AutosaveLayer<C> {
                 if !self.snapshot.diagnostics_enabled {
                     self.consent.set_if_changed(false);
                 }
-                if self.status.get().starts_with("Unable to save settings:") {
+                let status = self.status.get();
+                if Locale::AVAILABLE.iter().any(|locale| status.starts_with(locale.save_failure_prefix())) {
                     self.status.set(String::new());
                 }
                 let _ = viewkit::appearance::notify_changed();
@@ -189,7 +193,8 @@ impl<C: View> View for AutosaveLayer<C> {
             Err(error) => {
                 state.pending = None;
                 state.failed = Some(self.snapshot.clone());
-                self.status.set(format!("Unable to save settings: {error}"));
+                let locale = Locale::from_preference(&self.snapshot.language);
+                self.status.set(format!("{} {error}", locale.save_failure_prefix()));
             }
         }
     }
@@ -280,33 +285,36 @@ impl Section {
         }
     }
 
-    const fn label(self) -> &'static str {
+    const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Account => "Account",
-            Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Accessibility => "Accessibility",
-            Self::Input => "Input",
-            Self::Notifications => "Notifications",
-            Self::Network => "Network",
-            Self::Security => "Security",
-            Self::DefaultApps => "Default Apps",
-            Self::Applications => "Applications",
+            Self::Account => locale.text("Account", "アカウント"),
+            Self::General => locale.text("General", "一般"),
+            Self::Appearance => locale.text("Appearance", "外観"),
+            Self::Accessibility => locale.text("Accessibility", "アクセシビリティ"),
+            Self::Input => locale.text("Input", "入力"),
+            Self::Notifications => locale.text("Notifications", "通知"),
+            Self::Network => locale.text("Network", "ネットワーク"),
+            Self::Security => locale.text("Security", "セキュリティ"),
+            Self::DefaultApps => locale.text("Default Apps", "既定のアプリ"),
+            Self::Applications => locale.text("Applications", "アプリケーション"),
         }
     }
 
-    const fn description(self) -> &'static str {
+    const fn description(self, locale: Locale) -> &'static str {
         match self {
-            Self::Account => "Users, passwords, and sign-in options",
-            Self::General => "Device, language, region, date, and system information",
-            Self::Appearance => "Theme, design system, symbols, accent color, and wallpaper",
-            Self::Accessibility => "Button boundaries, larger window buttons, contrast, text size, interface scale, and reduce motion",
-            Self::Input => "Keyboard, mouse, touchpad, and shortcuts",
-            Self::Notifications => "Focus mode and application notification delivery",
-            Self::Network => "Ethernet, Wi-Fi, addressing, DNS, and proxy",
-            Self::Security => "Certificates, trust, execution policy, and events",
-            Self::DefaultApps => "Choose which application opens each file type",
-            Self::Applications => "Review and revoke application capabilities",
+            Self::Account => locale.text("Users, passwords, and sign-in options", "ユーザー、パスワード、ログイン設定"),
+            Self::General => locale.text("Device, language, region, date, and system information", "デバイス、言語と地域、日付と時刻、システム情報"),
+            Self::Appearance => locale.text("Theme, design system, symbols, accent color, and wallpaper", "テーマ、デザインシステム、アイコン、アクセントカラー、壁紙"),
+            Self::Accessibility => locale.text(
+                "Button boundaries, larger window buttons, contrast, text size, interface scale, and reduce motion",
+                "ボタンの輪郭、ウィンドウボタンの拡大、コントラスト、文字サイズ、表示倍率、アニメーションの軽減",
+            ),
+            Self::Input => locale.text("Keyboard, mouse, touchpad, and shortcuts", "キーボード、マウス、タッチパッド、ショートカット"),
+            Self::Notifications => locale.text("Focus mode and application notification delivery", "集中モードとアプリの通知"),
+            Self::Network => locale.text("Ethernet, Wi-Fi, addressing, DNS, and proxy", "Ethernet、Wi-Fi、アドレス、DNS、プロキシ"),
+            Self::Security => locale.text("Certificates, trust, execution policy, and events", "証明書、信頼、実行ポリシー、イベント"),
+            Self::DefaultApps => locale.text("Choose which application opens each file type", "ファイルの種類ごとに使用するアプリを選択"),
+            Self::Applications => locale.text("Review and revoke application capabilities", "アプリの権限を確認・取り消し"),
         }
     }
 
@@ -329,8 +337,10 @@ impl Section {
 fn section_matches_search(section: Section, query: &str) -> bool {
     let query = query.trim().to_ascii_lowercase();
     query.is_empty()
-        || section.label().to_ascii_lowercase().contains(&query)
-        || section.description().to_ascii_lowercase().contains(&query)
+        || Locale::AVAILABLE.into_iter().any(|locale| {
+            section.label(locale).to_ascii_lowercase().contains(&query)
+                || section.description(locale).to_ascii_lowercase().contains(&query)
+        })
 }
 
 #[derive(Clone)]
@@ -429,6 +439,10 @@ struct SettingsApp {
 }
 
 impl SettingsApp {
+    fn locale(&self) -> Locale {
+        Locale::from_preference(&self.language.get())
+    }
+
     fn switch(&self, key: impl Into<String>, value: Binding<bool>) -> Switch {
         let interaction = self
             .switch_interactions
@@ -528,6 +542,7 @@ impl SettingsApp {
     }
 
     fn navigation_group(&self, title: &'static str, sections: &[Section]) -> StackChild {
+        let locale = self.locale();
         let mut rows = SidebarSection::new(title);
         for section in sections.iter().copied() {
             let selected = Section::from_index(self.section.get()) == section;
@@ -535,7 +550,7 @@ impl SettingsApp {
             let search_state = self.search.clone();
             let application_detail = self.application_detail_open.clone();
             let page_scroll = self.page_scroll.clone();
-            let mut item = SidebarItem::new(section.label())
+            let mut item = SidebarItem::new(section.label(locale))
                 .reserve_symbol_space()
                 .selected(selected);
             if let Some(symbol) = section.symbol() {
@@ -552,6 +567,7 @@ impl SettingsApp {
     }
 
     fn sidebar(&self) -> StackChild {
+        let locale = self.locale();
         let query = self.search.get();
         let query = query.trim();
         let primary: Vec<_> = Section::PRIMARY
@@ -567,35 +583,36 @@ impl SettingsApp {
             .gap(StackGap::ExtraLarge)
             .child(
                 Padding::only(0.0, 0.0, 0.0, Theme::current().spacing.small)
-                    .content(Text::styled("Settings", TextRole::TitleSmall)),
+                    .content(Text::styled(locale.text("Settings", "設定"), TextRole::TitleSmall)),
             )
             .child(
                 TextField::new(self.search.binding())
-                    .placeholder("Search Settings")
+                    .placeholder(locale.text("Search Settings", "設定を検索"))
                     .size(TextFieldSize::Small)
                     .leading_symbol(SymbolName::Search),
             );
         if !primary.is_empty() {
-            content = content.child(self.navigation_group("Personal", &primary));
+            content = content.child(self.navigation_group(locale.text("Personal", "個人設定"), &primary));
         }
         if !system.is_empty() {
-            content = content.child(self.navigation_group("System", &system));
+            content = content.child(self.navigation_group(locale.text("System", "システム"), &system));
         }
         if primary.is_empty() && system.is_empty() {
-            content = content.child(Self::secondary("No matching settings"));
+            content = content.child(Self::secondary(locale.text("No matching settings", "該当する設定はありません")));
         }
         content.into_stack_child()
     }
 
     fn detail_header(&self) -> StackChild {
+        let locale = self.locale();
         let section = Section::from_index(self.section.get());
         Padding::symmetric(Theme::current().spacing.large, 0.0)
             .content(
                 VStack::new()
                     .alignment(StackAlignment::Stretch)
                     .gap(StackGap::ExtraSmall)
-                    .child(Text::styled(section.label(), TextRole::TitleSmall))
-                    .child(Self::secondary(section.description())),
+                    .child(Text::styled(section.label(locale), TextRole::TitleSmall))
+                    .child(Self::secondary(section.description(locale))),
             )
             .into_stack_child()
             .flex_shrink(0.0)
@@ -604,10 +621,11 @@ impl SettingsApp {
     fn status_bar(&self) -> StackChild {
         let status = self.status.clone();
         let spacing = Theme::current().spacing;
+        let dismiss = self.locale().text("Dismiss", "閉じる");
         Padding::symmetric(spacing.medium, spacing.small)
             .content(HStack::new().distribution(StackDistribution::Center).child(
                 Snackbar::new(self.status.get()).action(
-                    Button::with_interaction_and_label(self.status_action.clone(), "Dismiss")
+                    Button::with_interaction_and_label(self.status_action.clone(), dismiss)
                         .on_click(move || status.set(String::new())),
                 ),
             ))
@@ -840,6 +858,7 @@ impl SettingsApp {
     }
 
     fn general_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         let language_japanese = self.language.clone();
         let language_english = self.language.clone();
         let region_japan = self.region.clone();
@@ -847,27 +866,28 @@ impl SettingsApp {
         let timezone_tokyo = self.timezone.clone();
         let timezone_utc = self.timezone.clone();
         let timezone_los_angeles = self.timezone.clone();
+        let region = self.region.get();
         Self::page(vec![
             Self::group(
-                "Device",
+                locale.text("Device", "デバイス"),
                 vec![Self::setting_row(
-                    "Device Name",
-                    "Name shown to nearby devices",
-                    Self::field(self.device_name.clone(), "Device name"),
+                    locale.text("Device Name", "デバイス名"),
+                    locale.text("Name shown to nearby devices", "近くのデバイスに表示される名前"),
+                    Self::field(self.device_name.clone(), locale.text("Device name", "デバイス名")),
                 )],
             ),
             Self::group(
-                "Language & Region",
+                locale.text("Language & Region", "言語と地域"),
                 vec![
                     Self::setting_row(
-                        "Language",
-                        "Primary system language",
-                        Picker::new(self.language.get())
-                            .option("Japanese", move || {
-                                language_japanese.set(String::from("Japanese"));
+                        locale.text("Language", "言語"),
+                        locale.text("Primary system language", "システムで優先する言語"),
+                        Picker::new(locale.own_name())
+                            .option(Locale::Japanese.own_name(), move || {
+                                language_japanese.set(Locale::Japanese.preference_value().into());
                             })
-                            .option("English", move || {
-                                language_english.set(String::from("English"));
+                            .option(Locale::English.own_name(), move || {
+                                language_english.set(Locale::English.preference_value().into());
                             })
                             .radius(CornerRadius::Small)
                             .frame(
@@ -876,13 +896,13 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Region",
-                        "Date, number, and measurement formats",
-                        Picker::new(self.region.get())
-                            .option("Japan", move || {
+                        locale.text("Region", "地域"),
+                        locale.text("Date, number, and measurement formats", "日付、数値、単位の表示形式"),
+                        Picker::new(locale.region_name(&region))
+                            .option(locale.region_name("Japan"), move || {
                                 region_japan.set(String::from("Japan"));
                             })
-                            .option("United States", move || {
+                            .option(locale.region_name("United States"), move || {
                                 region_united_states.set(String::from("United States"));
                             })
                             .radius(CornerRadius::Small)
@@ -894,16 +914,16 @@ impl SettingsApp {
                 ],
             ),
             Self::group(
-                "Date & Time",
+                locale.text("Date & Time", "日付と時刻"),
                 vec![
                     Self::setting_row(
-                        "Set Automatically",
-                        "Synchronize date and time over the network",
+                        locale.text("Set Automatically", "自動設定"),
+                        locale.text("Synchronize date and time over the network", "ネットワーク経由で日付と時刻を同期"),
                         self.switch("automatic_time", self.automatic_time.binding()),
                     ),
                     Self::setting_row(
-                        "Time Zone",
-                        "Current system time zone",
+                        locale.text("Time Zone", "タイムゾーン"),
+                        locale.text("Current system time zone", "システムのタイムゾーン"),
                         Picker::new(self.timezone.get())
                             .option("Asia/Tokyo", move || {
                                 timezone_tokyo.set(String::from("Asia/Tokyo"));
@@ -920,42 +940,63 @@ impl SettingsApp {
                                 Theme::current().controls.height,
                             ),
                     ),
-                    Self::value_row("Date & Time", "Current value", current_datetime()),
+                    Self::value_row(locale.text("Date & Time", "日付と時刻"), locale.text("Current value", "現在の表示"), current_datetime(locale)),
                 ],
             ),
             Self::group(
-                "About",
+                locale.text("About", "システム情報"),
                 vec![
-                    Self::value_row("mochiOS Version", "", build_metadata(0)),
-                    Self::value_row("Kernel Version", "", build_metadata(1)),
-                    Self::value_row("mBoot Version", "", build_metadata(2)),
-                    Self::value_row("Build Number", "", build_metadata(3)),
-                    Self::value_row("Architecture", "", std::env::consts::ARCH),
+                    Self::value_row(locale.text("mochiOS Version", "mochiOS のバージョン"), "", build_metadata(0)),
+                    Self::value_row(locale.text("Kernel Version", "カーネルのバージョン"), "", build_metadata(1)),
+                    Self::value_row(locale.text("mBoot Version", "mBoot のバージョン"), "", build_metadata(2)),
+                    Self::value_row(locale.text("Build Number", "ビルド番号"), "", build_metadata(3)),
+                    Self::value_row(locale.text("Architecture", "アーキテクチャ"), "", std::env::consts::ARCH),
                 ],
             ),
         ])
     }
 
     fn appearance_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
+        let default = locale.text("Design default", "デザインの既定値");
+        let symbols = [default, "Material Symbols", "VK Symbols"];
+        let accents = [
+            locale.text("Blue", "青"), locale.text("Purple", "紫"), locale.text("Pink", "ピンク"),
+            locale.text("Red", "赤"), locale.text("Green", "緑"), locale.text("Graphite", "グラファイト"), default,
+        ];
+        let symbol_picker = symbols.into_iter().enumerate().fold(
+            Picker::new(symbols.get(self.symbols.get()).copied().unwrap_or(default)),
+            |picker, (index, label)| {
+                let value = self.symbols.clone();
+                picker.option(label, move || value.set(index))
+            },
+        );
+        let accent_picker = [6, 0, 1, 2, 3, 4, 5].into_iter().fold(
+            Picker::new(accents.get(self.accent.get()).copied().unwrap_or(default)),
+            |picker, index| {
+                let value = self.accent.clone();
+                picker.option(accents[index], move || value.set(index))
+            },
+        );
         Self::page(vec![
             Self::group(
-                "Appearance",
+                locale.text("Appearance", "外観"),
                 vec![
                     Self::setting_row(
-                        "Theme",
-                        "Choose how windows and controls are displayed",
+                        locale.text("Theme", "テーマ"),
+                        locale.text("Choose how windows and controls are displayed", "ウィンドウや操作部品の外観を選択"),
                         self.segments("appearance", self.appearance.binding())
-                            .item(0, "Light")
-                            .item(1, "Dark")
-                            .item(2, "System")
+                            .item(0, locale.text("Light", "ライト"))
+                            .item(1, locale.text("Dark", "ダーク"))
+                            .item(2, locale.text("System", "システム"))
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
                             ),
                     ),
                     Self::setting_row(
-                        "Design System",
-                        "Choose the appearance of the desktop and ViewKit apps",
+                        locale.text("Design System", "デザインシステム"),
+                        locale.text("Choose the appearance of the desktop and ViewKit apps", "デスクトップと ViewKit アプリの外観を選択"),
                         self.segments("design-system", self.design_system.binding())
                             .item(0, "Material 3")
                             .item(1, "Omochi")
@@ -965,64 +1006,18 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Symbols",
-                        "Choose the icon family in ViewKit apps",
-                        Picker::new(["Design default", "Material Symbols", "VK Symbols"]
-                            .get(self.symbols.get()).copied().unwrap_or("Design default"))
-                            .option("Design default", {
-                                let symbols = self.symbols.clone();
-                                move || symbols.set(0)
-                            })
-                            .option("Material Symbols", {
-                                let symbols = self.symbols.clone();
-                                move || symbols.set(1)
-                            })
-                            .option("VK Symbols", {
-                                let symbols = self.symbols.clone();
-                                move || symbols.set(2)
-                            })
+                        locale.text("Symbols", "アイコン"),
+                        locale.text("Choose the icon family in ViewKit apps", "ViewKit アプリで使うアイコンセットを選択"),
+                        symbol_picker
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
                             ),
                     ),
                     Self::setting_row(
-                        "Accent Color",
-                        "Color used for selected controls",
-                        Picker::new(
-                            ["Blue", "Purple", "Pink", "Red", "Green", "Graphite", "Design default"]
-                                .get(self.accent.get())
-                                .copied()
-                                .unwrap_or("Design default"),
-                        )
-                        .option("Design default", {
-                            let value = self.accent.clone();
-                            move || value.set(6)
-                        })
-                        .option("Blue", {
-                            let value = self.accent.clone();
-                            move || value.set(0)
-                        })
-                        .option("Purple", {
-                            let value = self.accent.clone();
-                            move || value.set(1)
-                        })
-                        .option("Pink", {
-                            let value = self.accent.clone();
-                            move || value.set(2)
-                        })
-                        .option("Red", {
-                            let value = self.accent.clone();
-                            move || value.set(3)
-                        })
-                        .option("Green", {
-                            let value = self.accent.clone();
-                            move || value.set(4)
-                        })
-                        .option("Graphite", {
-                            let value = self.accent.clone();
-                            move || value.set(5)
-                        })
+                        locale.text("Accent Color", "アクセントカラー"),
+                        locale.text("Color used for selected controls", "選択した操作部品を強調する色"),
+                        accent_picker
                         .frame(
                             Theme::current().layout.form_control_width,
                             Theme::current().controls.height,
@@ -1031,100 +1026,109 @@ impl SettingsApp {
                 ],
             ),
             Self::group(
-                "Desktop",
+                locale.text("Desktop", "デスクトップ"),
                 vec![Self::setting_row(
-                    "Wallpaper",
-                    "Desktop background image",
-                    Self::field(self.wallpaper.clone(), "Wallpaper path"),
+                    locale.text("Wallpaper", "壁紙"),
+                    locale.text("Desktop background image", "デスクトップの背景画像"),
+                    Self::field(self.wallpaper.clone(), locale.text("Wallpaper path", "壁紙のファイルパス")),
                 )],
             ),
         ])
     }
 
     fn accessibility_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         let controls = Theme::current();
         let slider_width = controls.layout.form_control_width;
         let slider_height = controls.controls.height;
+        let larger_window_buttons = locale.text("Larger Window Buttons", "ウィンドウボタンを大きくする");
+        let show_button_boundaries = locale.text("Show Button Boundaries", "ボタンの輪郭を表示");
+        let interface_scale = locale.text("Interface Scale", "表示倍率");
+        let text_size = locale.text("Text Size", "文字サイズ");
+        let reduce_motion = locale.text("Reduce Motion", "アニメーションを減らす");
         Self::page(vec![
             Self::group(
-                "Buttons",
+                locale.text("Buttons", "ボタン"),
                 vec![
                     Self::setting_row(
-                        "Larger Window Buttons",
-                        "Make minimize, maximize, and close easier to see and click.",
+                        larger_window_buttons,
+                        locale.text("Make minimize, maximize, and close easier to see and click.", "最小化・最大化・閉じるボタンを見やすく、押しやすくします。"),
                         self.switch(
                             "prominent-window-controls",
                             self.prominent_window_controls.binding(),
                         )
-                        .accessibility_label("Larger Window Buttons"),
+                        .accessibility_label(larger_window_buttons),
                     ),
                     Self::setting_row(
-                        "Show Button Boundaries",
-                        "Outline buttons even when the pointer is away.",
+                        show_button_boundaries,
+                        locale.text("Outline buttons even when the pointer is away.", "ポインタを重ねていないときも輪郭を表示します。"),
                         self.switch("show-button-boundaries", self.show_button_boundaries.binding())
-                            .accessibility_label("Show Button Boundaries"),
+                            .accessibility_label(show_button_boundaries),
                     ),
                 ],
             ),
             Self::group(
-                "Display",
+                locale.text("Display", "画面表示"),
                 vec![
                     Self::setting_row(
-                        "Interface Scale",
+                        interface_scale,
                         format!(
-                            "{:.0}% · Resize text and controls together.",
+                            "{:.0}% · {}",
                             self.ui_scale.get() * 100.0,
+                            locale.text("Resize text and controls together.", "文字と操作部品をまとめて拡大・縮小します。"),
                         ),
                         self.slider("ui_scale", self.ui_scale.binding())
                             .range(0.75..=2.0)
                             .step(0.05)
-                            .accessibility_label("Interface Scale")
+                            .accessibility_label(interface_scale)
                             .frame(slider_width, slider_height),
                     ),
                     Self::setting_row(
-                        "Text Size",
-                        format!("{:.0} px · Resize text in ViewKit apps.", self.font_size.get()),
+                        text_size,
+                        format!("{:.0} px · {}", self.font_size.get(),
+                            locale.text("Resize text in ViewKit apps.", "ViewKit アプリの文字サイズを変更します。")),
                         self.slider("font_size", self.font_size.binding())
                             .range(10.0..=24.0)
                             .step(1.0)
-                            .accessibility_label("Text Size")
+                            .accessibility_label(text_size)
                             .frame(slider_width, slider_height),
                     ),
                 ],
             ),
             Self::group(
-                "Motion",
+                locale.text("Motion", "アニメーション"),
                 vec![Self::setting_row(
-                    "Reduce Motion",
-                    "Show changes immediately in ViewKit controls and menus.",
+                    reduce_motion,
+                    locale.text("Show changes immediately in ViewKit controls and menus.", "ViewKit のボタンやメニューの切り替えをすぐに表示します。"),
                     self.switch("reduce-motion", self.reduced_motion.binding())
-                        .accessibility_label("Reduce Motion"),
+                        .accessibility_label(reduce_motion),
                 )],
             ),
         ])
     }
 
     fn input_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         let shortcut_status = self.status.clone();
         Self::page(vec![
             Self::group(
-                "Keyboard",
+                locale.text("Keyboard", "キーボード"),
                 vec![
                     Self::setting_row(
-                        "Keyboard Layout",
-                        "Layout used for physical keyboard input",
+                        locale.text("Keyboard Layout", "キーボード配列"),
+                        locale.text("Layout used for physical keyboard input", "物理キーボードで使用するキー配列"),
                         self.segments("keyboard_layout", self.keyboard_layout.binding())
-                            .item(0, "US")
-                            .item(1, "Japanese")
-                            .item(2, "British")
+                            .item(0, locale.text("US", "米国"))
+                            .item(1, locale.text("Japanese", "日本語"))
+                            .item(2, locale.text("British", "英国"))
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
                             ),
                     ),
                     Self::setting_row(
-                        "Repeat Delay",
-                        "Delay before a held key starts repeating",
+                        locale.text("Repeat Delay", "キーリピート開始までの時間"),
+                        locale.text("Delay before a held key starts repeating", "キーを押し続けてから繰り返し入力が始まるまでの時間"),
                         self.slider("repeat_delay", self.repeat_delay.binding())
                             .range(0.2..=1.5)
                             .step(0.1)
@@ -1134,8 +1138,8 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Repeat Rate",
-                        "Speed of repeated key input",
+                        locale.text("Repeat Rate", "キーリピート速度"),
+                        locale.text("Speed of repeated key input", "繰り返し入力の速さ"),
                         self.slider("repeat_rate", self.repeat_rate.binding())
                             .range(5.0..=60.0)
                             .step(1.0)
@@ -1145,24 +1149,25 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Shortcuts",
-                        "Configure system keyboard shortcuts",
-                        Button::new("Open")
+                        locale.text("Shortcuts", "ショートカット"),
+                        locale.text("Configure system keyboard shortcuts", "システムのキーボードショートカットを設定"),
+                        Button::new(locale.text("Open", "開く"))
                             .size(ButtonSize::Small)
                             .style(ButtonStyle::Standard)
                             .on_click(move || {
-                                shortcut_status
-                                    .set(String::from("Shortcut editing is not available yet."));
+                                shortcut_status.set(locale.text(
+                                    "Shortcut editing is not available yet.", "ショートカットの変更はまだ利用できません。",
+                                ).into());
                             }),
                     ),
                 ],
             ),
             Self::group(
-                "Pointer",
+                locale.text("Pointer", "ポインタ"),
                 vec![
                     Self::setting_row(
-                        "Mouse Speed",
-                        "Pointer movement speed",
+                        locale.text("Mouse Speed", "ポインタの速度"),
+                        locale.text("Pointer movement speed", "マウスを動かしたときのポインタの速さ"),
                         self.slider("mouse_speed", self.mouse_speed.binding())
                             .range(0.25..=3.0)
                             .step(0.05)
@@ -1172,13 +1177,13 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "Natural Scrolling",
-                        "Move content in the same direction as your fingers",
+                        locale.text("Natural Scrolling", "ナチュラルスクロール"),
+                        locale.text("Move content in the same direction as your fingers", "指の動きと同じ方向に内容をスクロール"),
                         self.switch("natural_scrolling", self.natural_scrolling.binding()),
                     ),
                     Self::setting_row(
-                        "Tap to Click",
-                        "Use a touchpad tap as a primary click",
+                        locale.text("Tap to Click", "タップでクリック"),
+                        locale.text("Use a touchpad tap as a primary click", "タッチパッドをタップしてクリック"),
                         self.switch("touchpad_tap", self.touchpad_tap.binding()),
                     ),
                 ],
@@ -1187,6 +1192,7 @@ impl SettingsApp {
     }
 
     fn notifications_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         if !self.notifications_loaded.replace(true) {
             match mochi_user_platform::workspace::notification_settings() {
                 Ok(settings) => {
@@ -1195,9 +1201,10 @@ impl SettingsApp {
                     self.notification_disabled_bundle_ids
                         .set_if_changed(settings.disabled_bundle_ids);
                 }
-                Err(error) => self
-                    .status
-                    .set(format!("Unable to load notification settings: {error:?}")),
+                Err(error) => {
+                    let message = locale.text("Unable to load notification settings:", "通知設定を読み込めませんでした。");
+                    self.status.set(format!("{message} {error:?}"));
+                }
             }
         }
         if !self.applications_loaded.replace(true) {
@@ -1205,51 +1212,54 @@ impl SettingsApp {
         }
 
         let focus_enabled = self.notification_focus_enabled.clone();
+        let focus_mode = locale.text("Focus Mode", "集中モード");
         let focus_switch = NotificationPreferenceSwitch {
-            control: self.switch("notification-focus", focus_enabled.binding()),
+            control: self.switch("notification-focus", focus_enabled.binding()).accessibility_label(focus_mode),
             enabled: focus_enabled,
             target: NotificationSwitchTarget::Focus,
             status: self.status.clone(),
+            locale,
         };
         let mut application_rows = Vec::new();
         let disabled = self.notification_disabled_bundle_ids.get();
         for application in self.applications.get() {
             let enabled = State::new(!disabled.contains(&application.bundle_id));
             application_rows.push(Self::setting_row(
-                application.name,
+                application.name.clone(),
                 application.bundle_id.clone(),
                 NotificationPreferenceSwitch {
                     control: self.switch(
                         format!("notification:{}", application.bundle_id),
                         enabled.binding(),
-                    ),
+                    ).accessibility_label(application.name),
                     enabled,
                     target: NotificationSwitchTarget::Application {
                         bundle_id: application.bundle_id,
                         disabled_bundle_ids: self.notification_disabled_bundle_ids.clone(),
                     },
                     status: self.status.clone(),
+                    locale,
                 },
             ));
         }
         if application_rows.is_empty() {
             application_rows.push(Self::value_row(
-                "Applications",
-                "Installed applications will appear here",
-                "No applications installed",
+                locale.text("Applications", "アプリケーション"),
+                locale.text("Installed applications will appear here", "インストール済みのアプリがここに表示されます"),
+                locale.text("No applications installed", "インストール済みのアプリはありません"),
             ));
         }
 
         Self::page(vec![
             Self::group(
-                "Focus",
+                locale.text("Focus", "集中モード"),
                 vec![Self::setting_row(
-                    "Focus Mode",
-                    "Keep notifications in Notification Center without showing banners",
+                    focus_mode,
+                    locale.text("Keep notifications in Notification Center without showing banners", "バナーを表示せず、通知センターに通知を残します"),
                     focus_switch,
                 )],
             ),
-            Self::group("Application Notifications", application_rows),
+            Self::group(locale.text("Application Notifications", "アプリの通知"), application_rows),
         ])
     }
 
@@ -2067,7 +2077,7 @@ impl App for SettingsApp {
     }
 
     fn window(&self) -> WindowOptions {
-        WindowOptions::new("Settings")
+        WindowOptions::new(self.locale().text("Settings", "設定"))
             .size(1040.0, 700.0)
             .resizable(true)
     }
@@ -2396,23 +2406,25 @@ fn revoke_application_grants(executable: &str) -> std::io::Result<usize> {
     Ok(removed)
 }
 
-fn current_datetime() -> String {
+fn current_datetime(locale: Locale) -> String {
+    let unavailable = locale.text("Unavailable", "取得できません");
     let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return String::from("Unavailable");
+        return unavailable.into();
     };
     let Ok(seconds) = i64::try_from(elapsed.as_secs()) else {
-        return String::from("Unavailable");
+        return unavailable.into();
     };
     let days = seconds.div_euclid(86_400);
     let seconds_in_day = seconds.rem_euclid(86_400);
     let Some((year, month, day)) = civil_date(days) else {
-        return String::from("Unavailable");
+        return unavailable.into();
     };
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        seconds_in_day / 3_600,
-        (seconds_in_day % 3_600) / 60,
-    )
+    let hour = seconds_in_day / 3_600;
+    let minute = (seconds_in_day % 3_600) / 60;
+    match locale {
+        Locale::English => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC"),
+        Locale::Japanese => format!("{year:04}年{month}月{day}日 {hour:02}:{minute:02} UTC"),
+    }
 }
 
 fn civil_date(days: i64) -> Option<(i64, i64, i64)> {
@@ -2489,6 +2501,13 @@ mod layout_tests {
         typography::TextMeasurer,
     };
 
+    fn app_in(locale: Locale) -> SettingsApp {
+        SettingsApp::from_preferences(Preferences {
+            language: locale.preference_value().into(),
+            ..Preferences::default()
+        })
+    }
+
     fn paint(app: &SettingsApp, width: f32, theme: &Theme) -> (DisplayList, Vec<AccessibilityNode>) {
         let bounds = Rect::new(0.0, 0.0, width, 460.0);
         let mut list = DisplayList::new();
@@ -2513,29 +2532,106 @@ mod layout_tests {
 
     #[test]
     fn settings_feedback_remains_visible_until_its_dismiss_action_is_used() {
-        let app = SettingsApp::from_preferences(Preferences::default());
-        let message = "Unable to save settings: check access and try again.";
-        app.status.set(message.into());
-        let theme = Theme::MATERIAL_DARK;
-        let (_, nodes) = paint(&app, 640.0, &theme);
-        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Status
-            && node.label.as_deref() == Some(message)));
-        let dismiss = nodes.iter().find(|node| node.role == AccessibilityRole::Button
-            && node.label.as_deref() == Some("Dismiss")).expect("expected a keyboard-accessible dismiss action");
-        assert!(dismiss.focusable);
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            let message = locale.text("Unable to save settings.", "設定を保存できませんでした。");
+            app.status.set(message.into());
+            let theme = Theme::MATERIAL_DARK;
+            let (_, nodes) = paint(&app, 640.0, &theme);
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Status
+                && node.label.as_deref() == Some(message)));
+            let dismiss = nodes.iter().find(|node| node.role == AccessibilityRole::Button
+                && node.label.as_deref() == Some(locale.text("Dismiss", "閉じる")))
+                .expect("expected a keyboard-accessible dismiss action");
+            assert!(dismiss.focusable);
 
-        let bounds = Rect::new(0.0, 0.0, 640.0, 460.0);
+            let bounds = Rect::new(0.0, 0.0, 640.0, 460.0);
+            let mut text = TextMeasurer::new();
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            let view = Surface::app().content(app.settings_view());
+            view.handle_event(bounds, &ViewEvent::KeyboardFocusRequested { bounds: Some(dismiss.bounds) }, &mut context);
+            view.handle_event(bounds, &ViewEvent::KeyPressed { key: Key::Enter, modifiers: Default::default() }, &mut context);
+            assert!(app.status.get().is_empty());
+        }
+    }
+
+    #[test]
+    fn language_picker_updates_current_settings_copy_using_the_saved_language_value() {
+        let app = app_in(Locale::English);
+        let theme = Theme::MATERIAL_LIGHT;
+        let (before, nodes) = paint(&app, 1040.0, &theme);
+        text_bounds(&before, "Language & Region", 200.0);
+        let language = nodes.iter().find(|node| node.role == AccessibilityRole::ComboBox
+            && node.label.as_deref() == Some("English")).expect("language picker");
+        let bounds = Rect::new(0.0, 0.0, 1040.0, 460.0);
         let mut text = TextMeasurer::new();
         let mut context = EventContext::new(&theme, &theme.typography, &mut text);
         let view = Surface::app().content(app.settings_view());
-        view.handle_event(bounds, &ViewEvent::KeyboardFocusRequested { bounds: Some(dismiss.bounds) }, &mut context);
+        view.handle_event(bounds, &ViewEvent::KeyboardFocusRequested { bounds: Some(language.bounds) }, &mut context);
         view.handle_event(bounds, &ViewEvent::KeyPressed { key: Key::Enter, modifiers: Default::default() }, &mut context);
-        assert!(app.status.get().is_empty());
+        let menu = context.take_context_menu_request().expect("language menu");
+        assert!(menu.items.iter().any(|item| item.label == "English" && item.checked));
+        let japanese = menu.items.iter().find(|item| item.label == "日本語").expect("Japanese language action");
+        view.handle_event(bounds, &ViewEvent::ContextMenuResult {
+            request_id: menu.request_id,
+            command_id: Some(japanese.command_id),
+        }, &mut context);
+        assert_eq!(app.current_preferences().language, "Japanese");
+        let (after, _) = paint(&app, 1040.0, &theme);
+        text_bounds(&after, "設定", 0.0);
+        text_bounds(&after, "言語と地域", 200.0);
+        text_bounds(&after, "日本語", 200.0);
+    }
+
+    #[test]
+    fn appearance_keeps_localized_theme_choices_and_accent_selection_at_desktop_widths() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Appearance.index());
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                for width in [640.0, 1040.0] {
+                    let (list, nodes) = paint(&app, width, &theme);
+                    let header = text_bounds(&list, locale.text("Appearance", "外観"), 200.0);
+                    let title = text_bounds(&list, locale.text("Theme", "テーマ"), 200.0);
+                    assert!(title.origin.y > header.origin.y);
+                    let automatic = nodes.iter().find(|node| node.role == AccessibilityRole::RadioButton
+                        && node.label.as_deref() == Some(locale.text("System", "システム")))
+                        .expect("system appearance choice");
+                    assert_eq!(automatic.checked, Some(true));
+                    assert!(automatic.bounds.origin.x + automatic.bounds.size.width <= width);
+                    let default = locale.text("Design default", "デザインの既定値");
+                    assert!(nodes.iter().any(|node| node.role == AccessibilityRole::ComboBox
+                        && node.label.as_deref() == Some(default)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn input_and_notifications_keep_named_controls_in_both_languages() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.notifications_loaded.set(true);
+            app.applications_loaded.set(true);
+            app.section.set(Section::Input.index());
+            let theme = Theme::MATERIAL_DARK;
+            let (input, nodes) = paint(&app, 640.0, &theme);
+            text_bounds(&input, locale.text("Keyboard Layout", "キーボード配列"), 200.0);
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::RadioButton
+                && node.label.as_deref() == Some(locale.text("Japanese", "日本語"))
+                && node.checked == Some(true)));
+
+            app.section.set(Section::Notifications.index());
+            let (notifications, nodes) = paint(&app, 640.0, &theme);
+            text_bounds(&notifications, locale.text("Application Notifications", "アプリの通知"), 200.0);
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Switch
+                && node.label.as_deref() == Some(locale.text("Focus Mode", "集中モード")) && node.focusable));
+        }
     }
 
     #[test]
     fn two_panes_start_at_the_top_without_toolbar_or_overlaid_background() {
-        let app = SettingsApp::from_preferences(Preferences::default());
+        let app = app_in(Locale::English);
         for theme in [Theme::LIGHT, Theme::DARK] {
             for width in [800.0, 1040.0] {
                 let (list, nodes) = paint(&app, width, &theme);
@@ -2564,25 +2660,27 @@ mod layout_tests {
 
     #[test]
     fn accessibility_is_searchable_and_its_button_switches_have_keyboard_labels() {
-        for query in ["accessibility", "contrast", "window buttons", "button boundaries", "text size", "reduce motion"] {
+        for query in ["accessibility", "contrast", "window buttons", "button boundaries", "text size", "reduce motion", "アクセシビリティ", "ボタンの輪郭", "文字サイズ", "表示倍率"] {
             assert!(section_matches_search(Section::Accessibility, query));
         }
-        let app = SettingsApp::from_preferences(Preferences::default());
-        app.section.set(Section::Accessibility.index());
-        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
-            for width in [640.0, 1040.0] {
-                let (list, nodes) = paint(&app, width, &theme);
-                for (label, checked) in [
-                    ("Larger Window Buttons", app.prominent_window_controls.get()),
-                    ("Show Button Boundaries", app.show_button_boundaries.get()),
-                ] {
-                    text_bounds(&list, label, 0.0);
-                    let control = nodes.iter().find(|node|
-                        node.role == AccessibilityRole::Switch && node.label.as_deref() == Some(label)
-                    ).expect("expected a named button switch");
-                    assert!(control.focusable);
-                    assert_eq!(control.checked, Some(checked));
-                    assert!(control.bounds.origin.x + control.bounds.size.width <= width);
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Accessibility.index());
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                for width in [640.0, 1040.0] {
+                    let (list, nodes) = paint(&app, width, &theme);
+                    for (label, checked) in [
+                        (locale.text("Larger Window Buttons", "ウィンドウボタンを大きくする"), app.prominent_window_controls.get()),
+                        (locale.text("Show Button Boundaries", "ボタンの輪郭を表示"), app.show_button_boundaries.get()),
+                    ] {
+                        text_bounds(&list, label, 0.0);
+                        let control = nodes.iter().find(|node|
+                            node.role == AccessibilityRole::Switch && node.label.as_deref() == Some(label)
+                        ).expect("expected a named button switch");
+                        assert!(control.focusable);
+                        assert_eq!(control.checked, Some(checked));
+                        assert!(control.bounds.origin.x + control.bounds.size.width <= width);
+                    }
                 }
             }
             app.prominent_window_controls.set(true);
@@ -2592,25 +2690,29 @@ mod layout_tests {
 
     #[test]
     fn window_buttons_setting_can_be_changed_using_only_the_keyboard() {
-        let preferences = toggle_button_setting_with_keyboard("Larger Window Buttons");
-        assert!(preferences.prominent_window_controls);
-        assert!(!preferences.show_button_boundaries);
+        for locale in Locale::AVAILABLE {
+            let preferences = toggle_button_setting_with_keyboard(locale, locale.text("Larger Window Buttons", "ウィンドウボタンを大きくする"));
+            assert!(preferences.prominent_window_controls);
+            assert!(!preferences.show_button_boundaries);
+        }
     }
 
     #[test]
     fn button_boundaries_can_be_enabled_using_only_the_keyboard() {
-        let preferences = toggle_button_setting_with_keyboard("Show Button Boundaries");
-        assert!(preferences.show_button_boundaries);
-        assert!(!preferences.prominent_window_controls);
+        for locale in Locale::AVAILABLE {
+            let preferences = toggle_button_setting_with_keyboard(locale, locale.text("Show Button Boundaries", "ボタンの輪郭を表示"));
+            assert!(preferences.show_button_boundaries);
+            assert!(!preferences.prominent_window_controls);
+        }
     }
 
-    fn toggle_button_setting_with_keyboard(label: &str) -> Preferences {
+    fn toggle_button_setting_with_keyboard(locale: Locale, label: &str) -> Preferences {
         use viewkit::{
             event::EventDispatcher,
             platform::{KeyModifiers, PlatformEvent},
         };
 
-        let app = SettingsApp::from_preferences(Preferences::default());
+        let app = app_in(locale);
         app.section.set(Section::Accessibility.index());
         let view = Surface::app().content(app.settings_view());
         let theme = Theme::MATERIAL_LIGHT;
@@ -2646,7 +2748,7 @@ mod layout_tests {
 
     #[test]
     fn page_heading_scrolls_with_settings_while_sidebar_stays_in_place() {
-        let app = SettingsApp::from_preferences(Preferences::default());
+        let app = app_in(Locale::English);
         let theme = Theme::LIGHT;
         let (before, _) = paint(&app, 1040.0, &theme);
         app.page_scroll.set_offset(0.0, 12.0);
@@ -2661,7 +2763,7 @@ mod layout_tests {
 
     #[test]
     fn general_form_caps_line_lengths_and_aligns_headings_with_row_labels() {
-        let app = SettingsApp::from_preferences(Preferences::default());
+        let app = app_in(Locale::English);
         for theme in [Theme::LIGHT, Theme::DARK] {
             for width in [640., 800., 1040., 1600.] {
                 let (list, _) = paint(&app, width, &theme);
