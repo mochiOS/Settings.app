@@ -4,7 +4,6 @@ use super::*;
 use mochios_device_consent::{ConsentRecord, ConsentStore, DataCategory, documents::Documents};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-const TITLES: [&str; 3] = ["Usage & Diagnostics", "Crash Reports", "Update Results"];
 #[derive(Clone)]
 struct Model {
     record: ConsentRecord,
@@ -12,7 +11,7 @@ struct Model {
     message: String,
 }
 struct Inner {
-    documents: Result<Documents, String>,
+    documents: Option<Documents>,
     model: State<Model>,
     choices: [State<usize>; 3],
     interactions: [SegmentedControlInteractionState; 3],
@@ -25,13 +24,12 @@ struct Inner {
 #[derive(Clone)]
 pub(super) struct Controller(Rc<Inner>);
 impl Controller {
-    pub fn new() -> Self {
+    pub fn new(locale: Locale) -> Self {
         #[cfg(target_os = "mochios")]
         let root = std::path::PathBuf::from("/system/resources/legal");
         #[cfg(not(target_os = "mochios"))]
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../installer/legal");
-        let documents =
-            Documents::load(&root).map_err(|_| "Privacy documents could not be loaded.".to_owned());
+        let documents = Documents::load(&root).ok();
         #[cfg(target_os = "mochios")]
         let loaded = ConsentStore::system().load();
         #[cfg(not(target_os = "mochios"))]
@@ -40,7 +38,7 @@ impl Controller {
             Ok(record) => (record, String::new()),
             Err(_) => (
                 ConsentRecord::default(),
-                "Device privacy settings could not be read.".into(),
+                locale.text("Device privacy settings could not be read.", "このデバイスのプライバシー設定を読み込めませんでした。").into(),
             ),
         };
         let choices = selected_choices(&record).map(State::new);
@@ -61,8 +59,8 @@ impl Controller {
             sender,
         }))
     }
-    fn save(&self) {
-        let Ok(documents) = &self.0.documents else {
+    fn save(&self, locale: Locale) {
+        let Some(documents) = &self.0.documents else {
             return;
         };
         let mut model = self.0.model.get();
@@ -80,29 +78,29 @@ impl Controller {
             return;
         }
         model.busy = true;
-        model.message = "Waiting for administrator approval…".into();
+        model.message = locale.text("Waiting for administrator approval…", "管理者の承認を待っています…").into();
         self.0.model.set(model);
         let sender = self.0.sender.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("privacy-settings".into())
             .spawn(move || {
-                let _ = sender.send(apply(choices, legal, digest));
+                let _ = sender.send(apply(choices, legal, digest, locale));
             })
         {
             let mut model = self.0.model.get();
             model.busy = false;
-            model.message = format!("Could not start privacy settings operation: {error}");
+            model.message = locale.problem("Could not start privacy settings operation:", "プライバシー設定の変更を開始できませんでした。", error);
             self.0.model.set(model);
         }
     }
-    fn poll(&self) {
+    fn poll(&self, locale: Locale) {
         while let Ok(result) = self.0.receiver.borrow_mut().try_recv() {
             let mut model = self.0.model.get();
             model.busy = false;
             match result {
                 Ok(record) => {
                     model.record = record;
-                    model.message = "Data sharing preferences saved.".into();
+                    model.message = locale.text("Data sharing preferences saved.", "データ共有の設定を保存しました。").into();
                     self.0.legal_confirmed.set(false);
                 }
                 Err(message) => model.message = message,
@@ -110,14 +108,19 @@ impl Controller {
             self.0.model.set(model);
         }
     }
-    pub fn view(&self) -> Box<dyn View> {
+    pub fn view(&self, locale: Locale) -> Box<dyn View> {
         let model = self.0.model.get();
         let mut body = VStack::new()
             .alignment(StackAlignment::Stretch)
             .gap(StackGap::Medium);
         let mut legal_ready = false;
         let mut changed = false;
-        if let Ok(documents) = &self.0.documents {
+        if let Some(documents) = &self.0.documents {
+            let titles = [
+                locale.text("Usage & Diagnostics", "利用状況と診断"),
+                locale.text("Crash Reports", "クラッシュレポート"),
+                locale.text("Update Results", "更新結果"),
+            ];
             legal_ready = documents.legal_matches(&model.record);
             if !legal_ready {
                 let licenses = documents
@@ -135,17 +138,25 @@ impl Controller {
                     })
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                let text = format!(
-                    "Terms of Use\n{}\n\nPrivacy Policy\n{}\n\nOpen Source Licenses\n{}",
-                    documents.text("terms.txt"),
-                    documents.text("privacy.txt"),
-                    licenses
-                );
+                let text = format!("{}\n{}\n\n{}\n{}\n\n{}\n{}",
+                    locale.text("Terms of Use", "利用規約"), documents.text("terms.txt"),
+                    locale.text("Privacy Policy", "プライバシーポリシー"), documents.text("privacy.txt"),
+                    locale.text("Open Source Licenses", "オープンソースライセンス"), licenses);
                 body = body.child(Scroll::vertical(Text::body(text)).height(180.0));
-                body = body.child(SettingsRow::new("Confirm Legal Documents", Switch::with_interaction(self.0.legal_confirmed.binding(), self.0.legal_interaction.clone()).enabled(!model.busy)).description("I agree to the Terms of Use and confirm that I have reviewed the Privacy Policy and open source licenses."));
+                let label = locale.text("Confirm Legal Documents", "規約とライセンスを確認");
+                let confirm = Switch::with_interaction(self.0.legal_confirmed.binding(), self.0.legal_interaction.clone())
+                    .accessibility_label(label).enabled(!model.busy);
+                body = body.child(SettingsRow::new(label, confirm).description(locale.text(
+                    "I agree to the Terms of Use and confirm that I have reviewed the Privacy Policy and open source licenses.",
+                    "利用規約に同意し、プライバシーポリシーとオープンソースライセンスを確認しました。",
+                )));
+            }
+            let language = locale.language_tag();
+            if locale == Locale::Japanese && DataCategory::ALL.into_iter().any(|category| !documents.policy(category).text.contains_key(language)) {
+                body = body.child(Text::caption("日本語版がないデータ共有の説明は、英語の原文で表示されます。"));
             }
             for (index, category) in DataCategory::ALL.into_iter().enumerate() {
-                let disclosure = documents.disclosure(category, "en");
+                let disclosure = documents.disclosure(category, language);
                 let choice = self.0.choices[index].get();
                 changed |= model.record.permission(category).is_none_or(|p| {
                     usize::from(p.agreed()) != choice
@@ -155,12 +166,13 @@ impl Controller {
                     self.0.choices[index].binding(),
                     self.0.interactions[index].clone(),
                 )
-                .disabled_item(2, "Choose…")
-                .item(0, "Don't Allow")
-                .item(1, "Allow")
+                .accessibility_label(titles[index])
+                .disabled_item(2, locale.text("Choose…", "選択…"))
+                .item(0, locale.text("Don't Allow", "許可しない"))
+                .item(1, locale.text("Allow", "許可する"))
                 .enabled(!model.busy);
                 body = body.child(
-                    SettingsRow::new(TITLES[index], control)
+                    SettingsRow::new(titles[index], control)
                         .description(documents.text(&disclosure.summary_file)),
                 );
                 if self.0.details.get() {
@@ -173,13 +185,16 @@ impl Controller {
                     body = body.child(Text::body(text));
                 }
             }
-        } else if let Err(message) = &self.0.documents {
-            body = body.child(Text::body(message.clone()));
+        } else {
+            body = body.child(Text::body(locale.text("Privacy documents could not be loaded.", "プライバシー関連の文書を読み込めませんでした。")));
         }
-        body = body.child(Text::caption("These choices apply to this device. Changes take effect only after you save. Crash uploading is not connected in this version."));
+        body = body.child(Text::caption(locale.text(
+            "These choices apply to this device. Changes take effect only after you save. Crash uploading is not connected in this version.",
+            "設定はこのデバイスに適用され、保存すると反映されます。このバージョンではクラッシュレポートを送信しません。",
+        )));
         let details = self.0.details.clone();
         let save = self.clone();
-        let ready = self.0.documents.is_ok()
+        let ready = self.0.documents.is_some()
             && (legal_ready || self.0.legal_confirmed.get())
             && self.0.choices.iter().all(|s| s.get() < 2)
             && (changed || !legal_ready)
@@ -190,28 +205,28 @@ impl Controller {
                 .gap(StackGap::Small)
                 .child(
                     Button::new(if self.0.details.get() {
-                        "Hide Details"
+                        locale.text("Hide Details", "詳細を閉じる")
                     } else {
-                        "Show Details"
+                        locale.text("Show Details", "詳細を表示")
                     })
                     .style(ButtonStyle::Ghost)
                     .on_click(move || details.set(!details.get())),
                 )
                 .child(
                     Button::new(if model.busy {
-                        "Saving…"
+                        locale.text("Saving…", "保存中…")
                     } else {
-                        "Save Choices…"
+                        locale.text("Save Choices…", "選択内容を保存…")
                     })
                     .style(ButtonStyle::Accent)
                     .enabled(ready)
-                    .on_click(move || save.save()),
+                    .on_click(move || save.save(locale)),
                 ),
         );
         if !cfg!(target_os = "mochios") {
-            body = body.child(Text::caption(
-                "Saving device privacy choices is available on mochiOS.",
-            ));
+            body = body.child(Text::caption(locale.text(
+                "Saving device privacy choices is available on mochiOS.", "デバイスのプライバシー設定は mochiOS で保存できます。",
+            )));
         }
         if !model.message.is_empty() {
             body = body.child(Text::body(model.message));
@@ -219,44 +234,43 @@ impl Controller {
         Box::new(PollLayer {
             content: Box::new(body),
             controller: self.clone(),
+            locale,
         })
     }
 }
 #[cfg(target_os = "mochios")]
-fn apply(choices: [bool; 3], legal: bool, digest: [u8; 32]) -> Result<ConsentRecord, String> {
+fn apply(choices: [bool; 3], legal: bool, digest: [u8; 32], locale: Locale) -> Result<ConsentRecord, String> {
     let mut bytes = [0; 40];
     let length = mochi_user_platform::capability::administrator::encode_device_privacy(
         choices, legal, &digest, &mut bytes,
     )
-    .map_err(|_| "Invalid privacy operation.".to_owned())?;
+    .map_err(|_| locale.text("Invalid privacy operation.", "プライバシー設定の操作が無効です。").to_owned())?;
     mochi_user_platform::administration::perform(&bytes[..length]).map_err(|error| match error
         .errno()
     {
-        Some(13) => "Administrator approval was not granted. No changes were saved.".to_owned(),
-        Some(11) => "Another protected operation is in progress. Try again.".to_owned(),
-        _ => format!(
-            "Data sharing preferences could not be saved (error {}).",
-            error.raw()
-        ),
+        Some(13) => locale.text("Administrator approval was not granted. No changes were saved.", "管理者の承認が得られなかったため、変更は保存されませんでした。").to_owned(),
+        Some(11) => locale.text("Another protected operation is in progress. Try again.", "承認が必要な別の操作が実行中です。完了後にもう一度お試しください。").to_owned(),
+        _ => locale.problem("Data sharing preferences could not be saved:", "データ共有の設定を保存できませんでした。", error.raw()),
     })?;
     ConsentStore::system()
         .load()
-        .map_err(|_| "Saved privacy settings could not be read.".into())
+        .map_err(|_| locale.text("Saved privacy settings could not be read.", "保存後のプライバシー設定を読み込めませんでした。").into())
 }
 #[cfg(not(target_os = "mochios"))]
-fn apply(_: [bool; 3], _: bool, _: [u8; 32]) -> Result<ConsentRecord, String> {
-    Err("Device privacy changes require mochiOS administrator authentication.".into())
+fn apply(_: [bool; 3], _: bool, _: [u8; 32], locale: Locale) -> Result<ConsentRecord, String> {
+    Err(locale.text("Device privacy changes require mochiOS administrator authentication.", "プライバシー設定の変更には mochiOS の管理者認証が必要です。").into())
 }
 struct PollLayer {
     content: Box<dyn View>,
     controller: Controller,
+    locale: Locale,
 }
 impl View for PollLayer {
     fn measure(&self, c: Constraints, context: &mut MeasureContext<'_>) -> Size {
         self.content.measure(c, context)
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        self.controller.poll();
+        self.controller.poll(self.locale);
         self.content.paint(bounds, context);
         if self.controller.0.model.get().busy {
             context.request_redraw_in_at(bounds, Instant::now() + Duration::from_millis(50));

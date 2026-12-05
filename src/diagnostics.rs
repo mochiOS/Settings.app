@@ -58,7 +58,7 @@ impl Controller {
             scroll: ScrollState::new(),
         }))
     }
-    fn spawn(&self, operation: impl FnOnce() -> Event + Send + 'static) {
+    fn spawn(&self, locale: Locale, operation: impl FnOnce() -> Event + Send + 'static) {
         let sender = self.0.sender.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("diagnostics-read".into())
@@ -68,11 +68,11 @@ impl Controller {
         {
             let mut model = self.0.model.get();
             model.loading = false;
-            model.error = format!("Unable to start diagnostic operation: {error}");
+            model.error = locale.problem("Unable to start diagnostic operation:", "診断処理を開始できませんでした。", error);
             self.0.model.set(model);
         }
     }
-    pub fn history(&self) {
+    pub fn history(&self, locale: Locale) {
         let mut model = self.0.model.get();
         model.page = Page::History;
         model.loading = true;
@@ -80,9 +80,9 @@ impl Controller {
         model.ticket += 1;
         let ticket = model.ticket;
         self.0.model.set(model);
-        self.spawn(move || Event::History(ticket, api::history().map_err(|e| e.to_string())));
+        self.spawn(locale, move || Event::History(ticket, api::history().map_err(|e| e.to_string())));
     }
-    fn report(&self, id: String, prompt: bool, count: usize) {
+    fn report(&self, id: String, prompt: bool, count: usize, locale: Locale) {
         let mut model = self.0.model.get();
         model.page = if prompt { Page::Prompt } else { Page::Details };
         model.report = None;
@@ -92,31 +92,31 @@ impl Controller {
         model.ticket += 1;
         let ticket = model.ticket;
         self.0.model.set(model);
-        self.spawn(move || Event::Report(ticket, api::report(&id).map_err(|e| e.to_string())));
+        self.spawn(locale, move || Event::Report(ticket, api::report(&id).map_err(|e| e.to_string())));
     }
-    fn reopen(&self, report: CrashReport) {
+    fn reopen(&self, report: CrashReport, locale: Locale) {
         let mut model = self.0.model.get();
         model.loading = true;
         self.0.model.set(model);
-        self.spawn(move || Event::Reopened(api::reopen(&report).map_err(|e| e.to_string())));
+        self.spawn(locale, move || Event::Reopened(api::reopen(&report).map_err(|e| e.to_string())));
     }
-    fn export(&self, report: CrashReport) {
+    fn export(&self, report: CrashReport, locale: Locale) {
         let panel = SavePanel::with_file(
             SavePanelOptions {
-                title: "Export Crash Report".into(),
+                title: locale.text("Export Crash Report", "クラッシュレポートを書き出す").into(),
                 suggested_name: report.summary.id.clone(),
                 ..SavePanelOptions::default()
             },
             move |file| {
                 report
                     .export_file(&file)
-                    .map_err(|e| format!("Unable to export report: {e}"))
+                    .map_err(|error| locale.problem("Unable to export report:", "レポートを書き出せませんでした。", error))
             },
         );
         panel.show();
         *self.0.panel.borrow_mut() = Some(panel);
     }
-    fn poll(&self) {
+    fn poll(&self, locale: Locale) {
         while let Ok(event) = self.0.receiver.borrow_mut().try_recv() {
             let mut model = self.0.model.get();
             match event {
@@ -142,7 +142,7 @@ impl Controller {
                         Err(e) => self
                             .0
                             .alert
-                            .present_error("The application could not be reopened.", e),
+                            .present_error(locale.text("The application could not be reopened.", "アプリを再起動できませんでした。"), e),
                     }
                 }
                 _ => continue,
@@ -150,12 +150,12 @@ impl Controller {
             self.0.model.set(model);
         }
     }
-    pub fn window(&self) -> WindowOptions {
-        WindowOptions::new("Crash Reports")
+    pub fn window(&self, locale: Locale) -> WindowOptions {
+        WindowOptions::new(locale.text("Crash Reports", "クラッシュレポート"))
             .compact()
             .resizable(true)
     }
-    pub fn view(&self) -> Box<dyn View> {
+    pub fn view(&self, locale: Locale) -> Box<dyn View> {
         let model = self.0.model.get();
         let content: Box<dyn View> = if model.page == Page::Prompt
             && model.report.is_some()
@@ -167,7 +167,7 @@ impl Controller {
             api::crash_dialog(
                 &report.clone(),
                 model.count,
-                move || reopen.reopen(report.clone()),
+                move || reopen.reopen(report.clone(), locale),
                 move || {
                     let mut m = detail.0.model.get();
                     m.page = Page::Details;
@@ -179,17 +179,17 @@ impl Controller {
             let history = self.clone();
             let refresh = self.clone();
             let mut header = HStack::new()
-                .child(Text::new("Crash Reports").style(TextRole::TitleSmall))
+                .child(Text::new(locale.text("Crash Reports", "クラッシュレポート")).style(TextRole::TitleSmall))
                 .child(Spacer::new())
                 .child(
-                    Button::new("History")
+                    Button::new(locale.text("History", "履歴"))
                         .enabled(!model.loading)
-                        .on_click(move || history.history()),
+                        .on_click(move || history.history(locale)),
                 )
                 .child(
-                    Button::new("Refresh")
+                    Button::new(locale.text("Refresh", "更新"))
                         .enabled(!model.loading)
-                        .on_click(move || refresh.history()),
+                        .on_click(move || refresh.history(locale)),
                 );
             if let Some(report) = model
                 .report
@@ -202,31 +202,28 @@ impl Controller {
                 let export_report = report.clone();
                 header = header
                     .child(
-                        Button::new("Reopen")
+                        Button::new(locale.text("Reopen", "再起動"))
                             .enabled(!model.loading && report.summary.package_id.is_some())
-                            .on_click(move || reopen.reopen(reopen_report.clone())),
+                            .on_click(move || reopen.reopen(reopen_report.clone(), locale)),
                     )
                     .child(
-                        Button::new("Export…")
+                        Button::new(locale.text("Export…", "書き出す…"))
                             .enabled(!model.loading)
-                            .on_click(move || export.export(export_report.clone())),
+                            .on_click(move || export.export(export_report.clone(), locale)),
                     );
             }
             let mut body = VStack::new()
                 .gap(StackGap::Large)
                 .alignment(StackAlignment::Stretch);
             if model.loading {
-                body = body.child(Text::new("Loading…").tone(TextTone::Secondary));
+                body = body.child(Text::new(locale.text("Loading…", "読み込み中…")).tone(TextTone::Secondary));
             }
             if !model.error.is_empty() {
-                body = body.child(Text::new(format!(
-                    "Unable to load diagnostic reports: {}",
-                    model.error
-                )));
+                body = body.child(Text::new(locale.problem("Unable to load diagnostic reports:", "診断レポートを読み込めませんでした。", &model.error)));
             } else if model.page == Page::History && !model.loading {
                 if model.rows.is_empty() {
                     body =
-                        body.child(Text::new("No local crash reports.").tone(TextTone::Secondary));
+                        body.child(Text::new(locale.text("No local crash reports.", "保存されたクラッシュレポートはありません。")).tone(TextTone::Secondary));
                 }
                 for report in &model.rows {
                     let detail = self.clone();
@@ -244,26 +241,27 @@ impl Controller {
                                         Text::new(format!(
                                             "{} · {}",
                                             report.version,
-                                            time_label(report.utc_seconds)
+                                            time_label(report.utc_seconds, locale)
                                         ))
                                         .tone(TextTone::Secondary),
                                     ),
                             )
-                            .on_click(move || detail.report(id.clone(), false, 1)),
+                            .on_click(move || detail.report(id.clone(), false, 1, locale)),
                     );
                 }
             } else if let Some(report) = &model.report {
                 body = body
                     .child(Text::new(report.summary.name.clone()).style(TextRole::TitleSmall))
                     .child(
-                        Text::new(time_label(report.summary.utc_seconds)).tone(TextTone::Secondary),
+                        Text::new(time_label(report.summary.utc_seconds, locale)).tone(TextTone::Secondary),
                     )
                     .child(Text::new(report.details.clone()).monospaced());
             }
             Box::new(Padding::all(Theme::current().spacing.extra_large).content(
                 VStack::new().alignment(StackAlignment::Stretch).gap(StackGap::Large)
                     .child(header)
-                    .child(Text::new("Local reports are kept on this device. Exporting does not send them to mochiOS.")
+                    .child(Text::new(locale.text("Local reports are kept on this device. Exporting does not send them to mochiOS.",
+                        "レポートはこのデバイスに保存されます。書き出しても mochiOS には送信されません。"))
                         .tone(TextTone::Secondary))
                     .child(Scroll::new(self.0.scroll.clone()).axis(ScrollAxis::Vertical).content(body)
                         .layout().flex_grow(1.0).flex_shrink(1.0))))
@@ -271,22 +269,25 @@ impl Controller {
         Box::new(PollLayer {
             content,
             controller: self.clone(),
+            locale,
         })
     }
 }
 
-fn time_label(seconds: Option<u64>) -> String {
+fn time_label(seconds: Option<u64>, locale: Locale) -> String {
+    let unavailable = locale.text("Time unavailable", "時刻を取得できません");
     let Some(seconds) = seconds else {
-        return "Time unavailable".into();
+        return unavailable.into();
     };
     let Some((year, month, day)) = i64::try_from(seconds / 86_400)
         .ok()
         .and_then(super::civil_date)
     else {
-        return "Time unavailable".into();
+        return unavailable.into();
     };
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        "{} {:02}:{:02}:{:02} UTC",
+        locale.date(year, month, day),
         seconds / 3600 % 24,
         seconds / 60 % 60,
         seconds % 60
@@ -296,13 +297,14 @@ fn time_label(seconds: Option<u64>) -> String {
 struct PollLayer {
     content: Box<dyn View>,
     controller: Controller,
+    locale: Locale,
 }
 impl View for PollLayer {
     fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
         self.content.measure(constraints, context)
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        self.controller.poll();
+        self.controller.poll(self.locale);
         self.content.paint(bounds, context);
         if self.controller.0.model.get().loading {
             context.request_redraw_in_at(bounds, Instant::now() + Duration::from_millis(50));
@@ -323,11 +325,13 @@ pub(super) fn requested() -> bool {
 }
 pub(super) struct CrashApp {
     controller: Controller,
+    locale: Locale,
 }
 impl App for CrashApp {
     type Body = Box<dyn View>;
     fn new() -> Self {
         let controller = Controller::new();
+        let locale = Locale::from_preference(&Preferences::load().language);
         let id =
             std::env::args().find_map(|arg| arg.strip_prefix("--show-crash=").map(str::to_owned));
         let count = std::env::args()
@@ -338,16 +342,16 @@ impl App for CrashApp {
             .unwrap_or(1)
             .clamp(1, 128);
         if let Some(id) = id {
-            controller.report(id, true, count);
+            controller.report(id, true, count, locale);
         } else {
-            controller.history();
+            controller.history(locale);
         }
-        Self { controller }
+        Self { controller, locale }
     }
     fn window(&self) -> WindowOptions {
-        self.controller.window()
+        self.controller.window(self.locale)
     }
     fn body(&self, _context: &ViewContext) -> Self::Body {
-        self.controller.view()
+        self.controller.view(self.locale)
     }
 }

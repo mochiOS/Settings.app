@@ -34,6 +34,10 @@ impl Locale {
         self.text("English", "日本語")
     }
 
+    pub const fn language_tag(self) -> &'static str {
+        self.text("en", "ja")
+    }
+
     pub fn region_name(self, value: &str) -> &str {
         match value {
             "Japan" => self.text("Japan", "日本"),
@@ -44,6 +48,24 @@ impl Locale {
 
     pub const fn save_failure_prefix(self) -> &'static str {
         self.text("Unable to save settings:", "設定を保存できませんでした。")
+    }
+
+    pub fn problem(self, english: &'static str, japanese: &'static str, detail: impl std::fmt::Display) -> String {
+        format!("{} {detail}", self.text(english, japanese))
+    }
+
+    pub fn quantity(self, count: usize, english: (&str, &str), japanese: &str) -> String {
+        match self {
+            Self::English => format!("{count} {}", if count == 1 { english.0 } else { english.1 }),
+            Self::Japanese => format!("{count}{japanese}"),
+        }
+    }
+
+    pub fn date(self, year: i64, month: i64, day: i64) -> String {
+        match self {
+            Self::English => format!("{year:04}-{month:02}-{day:02}"),
+            Self::Japanese => format!("{year:04}年{month}月{day}日"),
+        }
     }
 }
 

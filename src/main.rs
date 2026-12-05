@@ -307,7 +307,7 @@ impl Section {
             Self::Appearance => locale.text("Theme, design system, symbols, accent color, and wallpaper", "テーマ、デザインシステム、アイコン、アクセントカラー、壁紙"),
             Self::Accessibility => locale.text(
                 "Button boundaries, larger window buttons, contrast, text size, interface scale, and reduce motion",
-                "ボタンの輪郭、ウィンドウボタンの拡大、コントラスト、文字サイズ、表示倍率、アニメーションの軽減",
+                "ボタンの輪郭と大きさ、表示倍率、文字サイズ、動きの軽減",
             ),
             Self::Input => locale.text("Keyboard, mouse, touchpad, and shortcuts", "キーボード、マウス、タッチパッド、ショートカット"),
             Self::Notifications => locale.text("Focus mode and application notification delivery", "集中モードとアプリの通知"),
@@ -347,7 +347,7 @@ fn section_matches_search(section: Section, query: &str) -> bool {
 struct ApplicationInfo {
     name: String,
     bundle_id: String,
-    developer: String,
+    developer: Option<String>,
     executable: String,
     icon: Option<ImageData>,
     document_extensions: Vec<String>,
@@ -634,6 +634,7 @@ impl SettingsApp {
     }
 
     fn account_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         let can_manage = accounts::can_request_administration();
         if !self.users_loaded.replace(true) {
             self.own_uid.set(accounts::current().ok().map(|user| user.uid));
@@ -648,7 +649,7 @@ impl SettingsApp {
                     }
                     self.users.set(users);
                 }
-                Err(error) => self.status.set(format!("Unable to load users: {error}")),
+                Err(error) => self.status.set(locale.problem("Unable to load users:", "ユーザーを読み込めませんでした。", error)),
             }
         }
         let users = self.users.get();
@@ -690,9 +691,9 @@ impl SettingsApp {
                                             "{} · {}",
                                             user.name,
                                             if user.uid == 0 {
-                                                "Administrator"
+                                                locale.text("Administrator", "管理者")
                                             } else {
-                                                "User"
+                                                locale.text("User", "ユーザー")
                                             }
                                         ))),
                                 ),
@@ -709,14 +710,14 @@ impl SettingsApp {
             );
         }
         if user_rows.is_empty() {
-            user_rows.push(Self::value_row("Users", "", "No users available"));
+            user_rows.push(Self::value_row(locale.text("Users", "ユーザー"), "", locale.text("No users available", "表示できるユーザーはいません")));
         }
 
         let change_name = selected_name.clone();
         let change_password = self.password.clone();
         let current_password = self.current_password.clone();
         let change_status = self.status.clone();
-        let change_button = Button::new("Change")
+        let change_button = Button::new(locale.text("Change", "変更"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled((is_own || can_manage) && change_name.is_some())
@@ -730,15 +731,15 @@ impl SettingsApp {
                 let result = if is_own { accounts::change_own_password(current.as_bytes(), password.as_bytes()) }
                     else { accounts::set_password(name, password.as_bytes()) };
                 change_status.set(match result {
-                    Ok(()) => String::from("Password changed."),
-                    Err(error) => format!("Unable to change password: {error}"),
+                    Ok(()) => String::from(locale.text("Password changed.", "パスワードを変更しました。")),
+                    Err(error) => locale.problem("Unable to change password:", "パスワードを変更できませんでした。", error),
                 });
             });
 
         let remove_name = selected_name.clone();
         let remove_users = self.users.clone();
         let remove_status = self.status.clone();
-        let remove_button = Button::new("Delete User")
+        let remove_button = Button::new(locale.text("Delete User", "ユーザーを削除"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Danger)
             .enabled(can_manage && remove_name.as_deref().is_some_and(|name| name != "root"))
@@ -753,9 +754,9 @@ impl SettingsApp {
                                 .map(|database| database.users().to_vec())
                                 .unwrap_or_default(),
                         );
-                        remove_status.set(String::from("User deleted. Home data was kept."));
+                        remove_status.set(String::from(locale.text("User deleted. Home data was kept.", "ユーザーを削除しました。ホームフォルダーのデータは残っています。")));
                     }
-                    Err(error) => remove_status.set(format!("Unable to delete user: {error}")),
+                    Err(error) => remove_status.set(locale.problem("Unable to delete user:", "ユーザーを削除できませんでした。", error)),
                 }
             });
 
@@ -764,7 +765,7 @@ impl SettingsApp {
         let add_display = self.new_display_name.clone();
         let add_password = self.new_user_password.clone();
         let add_status = self.status.clone();
-        let add_button = Button::new("Add User")
+        let add_button = Button::new(locale.text("Add User", "ユーザーを追加"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled(can_manage)
@@ -787,28 +788,28 @@ impl SettingsApp {
                         );
                         add_name.set(String::new());
                         add_display.set(String::new());
-                        add_status.set(String::from("User added."));
+                        add_status.set(String::from(locale.text("User added.", "ユーザーを追加しました。")));
                     }
-                    Err(error) => add_status.set(format!("Unable to add user: {error}")),
+                    Err(error) => add_status.set(locale.problem("Unable to add user:", "ユーザーを追加できませんでした。", error)),
                 }
             });
 
         let mut password_controls = HStack::new().alignment(StackAlignment::Center).gap(StackGap::Small);
-        if is_own { password_controls = password_controls.child(TextField::with_interaction(self.current_password.clone()).secure(true).placeholder("Current password")); }
-        password_controls = password_controls.child(TextField::with_interaction(self.password.clone()).secure(true).placeholder("New password")).child(change_button);
+        if is_own { password_controls = password_controls.child(TextField::with_interaction(self.current_password.clone()).secure(true).placeholder(locale.text("Current password", "現在のパスワード"))); }
+        password_controls = password_controls.child(TextField::with_interaction(self.password.clone()).secure(true).placeholder(locale.text("New password", "新しいパスワード"))).child(change_button);
         Self::page(vec![
-            Self::group("Users", user_rows),
+            Self::group(locale.text("Users", "ユーザー"), user_rows),
             Self::group(
-                "Selected User",
+                locale.text("Selected User", "選択中のユーザー"),
                 vec![
                     Self::setting_row(
-                        "Password",
-                        if is_own { "Confirm your current password to change your own password" } else { "Change the selected user's password" },
+                        locale.text("Password", "パスワード"),
+                        if is_own { locale.text("Confirm your current password to change your own password", "変更するには現在のパスワードを入力してください") } else { locale.text("Change the selected user's password", "選択中のユーザーのパスワードを変更") },
                         password_controls,
                     ),
                     Self::setting_row(
-                        "Automatic Login",
-                        "Sign in to this account when the device starts",
+                        locale.text("Automatic Login", "自動ログイン"),
+                        locale.text("Sign in to this account when the device starts", "起動時にこのアカウントでログイン"),
                         AutoLoginSwitch {
                             control: self
                                 .switch("auto_login", self.auto_login.binding())
@@ -819,39 +820,39 @@ impl SettingsApp {
                         },
                     ),
                     Self::setting_row(
-                        "Delete User",
-                        "Remove the account while keeping its home data",
+                        locale.text("Delete User", "ユーザーを削除"),
+                        locale.text("Remove the account while keeping its home data", "ホームフォルダーのデータを残してアカウントを削除"),
                         remove_button,
                     ),
                 ],
             ),
             Self::group(
-                "Add User",
+                locale.text("Add User", "ユーザーを追加"),
                 vec![
                     Self::setting_row(
-                        "Account Name",
-                        "Used for the home directory and sign-in",
+                        locale.text("Account Name", "アカウント名"),
+                        locale.text("Used for the home directory and sign-in", "ホームフォルダーとログインに使用する名前"),
                         Self::field(self.new_name.clone(), "account"),
                     ),
                     Self::setting_row(
-                        "Display Name",
-                        "Name shown in the interface",
-                        Self::field(self.new_display_name.clone(), "Display name"),
+                        locale.text("Display Name", "表示名"),
+                        locale.text("Name shown in the interface", "画面に表示する名前"),
+                        Self::field(self.new_display_name.clone(), locale.text("Display name", "表示名")),
                     ),
                     Self::setting_row(
-                        "Password",
-                        "Initial password; an empty password is allowed",
-                        Self::secure_field(self.new_user_password.clone(), "Password"),
+                        locale.text("Password", "パスワード"),
+                        locale.text("Initial password; an empty password is allowed", "初期パスワードは空欄でもかまいません"),
+                        Self::secure_field(self.new_user_password.clone(), locale.text("Password", "パスワード")),
                     ),
-                    Self::setting_row("Create User", "", add_button),
+                    Self::setting_row(locale.text("Create User", "ユーザーを作成"), "", add_button),
                 ],
             ),
             Self::group(
                 "mochiOS ID",
                 vec![Self::value_row(
-                    "Account Linking",
-                    "Connect this local user to a mochiOS ID",
-                    "Coming later",
+                    locale.text("Account Linking", "アカウントの連携"),
+                    locale.text("Connect this local user to a mochiOS ID", "このユーザーを mochiOS ID に連携"),
+                    locale.text("Coming later", "今後対応予定"),
                 )],
             ),
         ])
@@ -1052,7 +1053,7 @@ impl SettingsApp {
                 vec![
                     Self::setting_row(
                         larger_window_buttons,
-                        locale.text("Make minimize, maximize, and close easier to see and click.", "最小化・最大化・閉じるボタンを見やすく、押しやすくします。"),
+                        locale.text("Make minimize, maximize, and close easier to see and click.", "最小化・最大化・閉じるボタンを拡大します。"),
                         self.switch(
                             "prominent-window-controls",
                             self.prominent_window_controls.binding(),
@@ -1099,7 +1100,7 @@ impl SettingsApp {
                 locale.text("Motion", "アニメーション"),
                 vec![Self::setting_row(
                     reduce_motion,
-                    locale.text("Show changes immediately in ViewKit controls and menus.", "ViewKit のボタンやメニューの切り替えをすぐに表示します。"),
+                    locale.text("Show changes immediately in ViewKit controls and menus.", "ボタンやメニューをすぐに切り替えます。"),
                     self.switch("reduce-motion", self.reduced_motion.binding())
                         .accessibility_label(reduce_motion),
                 )],
@@ -1264,6 +1265,7 @@ impl SettingsApp {
     }
 
     fn network_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         if !self.network_loaded.replace(true) {
             let host = wifi::status().unwrap_or_default();
             self.wifi_enabled.set(host.enabled);
@@ -1283,7 +1285,7 @@ impl SettingsApp {
         let enabled_state = self.wifi_enabled.clone();
         let host_state = self.wifi_status.clone();
         let operation_status = self.status.clone();
-        let enable_wifi = Button::new(if was_enabled { "Turn Off" } else { "Turn On" })
+        let enable_wifi = Button::new(if was_enabled { locale.text("Turn Off", "オフにする") } else { locale.text("Turn On", "オンにする") })
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled(host.available)
@@ -1294,19 +1296,19 @@ impl SettingsApp {
                         enabled_state.set(updated.enabled);
                         host_state.set(updated);
                         operation_status.set(if enabled {
-                            String::from("Wi-Fi enabled.")
+                            String::from(locale.text("Wi-Fi enabled.", "Wi-Fi をオンにしました。"))
                         } else {
-                            String::from("Wi-Fi disabled.")
+                            String::from(locale.text("Wi-Fi disabled.", "Wi-Fi をオフにしました。"))
                         });
                     }
-                    Err(error) => operation_status.set(format!("Unable to change Wi-Fi: {error}")),
+                    Err(error) => operation_status.set(locale.problem("Unable to change Wi-Fi:", "Wi-Fi を切り替えられませんでした。", error)),
                 }
             });
 
         let networks_state = self.wifi_networks.clone();
         let refreshed_host = self.wifi_status.clone();
         let refresh_status = self.status.clone();
-        let refresh = Button::new("Scan")
+        let refresh = Button::new(locale.text("Scan", "検索"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled(host.available && host.enabled)
@@ -1317,16 +1319,20 @@ impl SettingsApp {
                     if let Ok(status) = wifi::status() {
                         refreshed_host.set(status);
                     }
-                    refresh_status.set(format!("Found {count} Wi-Fi networks."));
+                    let amount = locale.quantity(count, ("Wi-Fi network", "Wi-Fi networks"), "件");
+                    refresh_status.set(match locale {
+                        Locale::English => format!("Found {amount}."),
+                        Locale::Japanese => format!("Wi-Fi ネットワークが{amount}見つかりました。"),
+                    });
                 }
-                Err(error) => refresh_status.set(format!("Unable to scan Wi-Fi: {error}")),
+                Err(error) => refresh_status.set(locale.problem("Unable to scan Wi-Fi:", "Wi-Fi ネットワークを検索できませんでした。", error)),
             });
 
         let mut network_rows = Vec::new();
         if networks.is_empty() {
             network_rows.push(Self::value_row(
-                "No networks",
-                "Select Scan to search for nearby Wi-Fi networks",
+                locale.text("No networks", "ネットワークが見つかりません"),
+                locale.text("Select Scan to search for nearby Wi-Fi networks", "「検索」で近くの Wi-Fi ネットワークを探します"),
                 "",
             ));
         } else {
@@ -1334,8 +1340,9 @@ impl SettingsApp {
                 let selection = self.wifi_selected.clone();
                 let password = self.wifi_password.clone();
                 let detail = format!(
-                    "{} · signal {} dBm",
-                    if network.secured { "Secured" } else { "Open" },
+                    "{} · {} {} dBm",
+                    if network.secured { locale.text("Secured", "保護あり") } else { locale.text("Open", "保護なし") },
+                    locale.text("signal", "信号強度"),
                     network.signal
                 );
                 network_rows.push(
@@ -1357,7 +1364,7 @@ impl SettingsApp {
                                     )
                                     .child(
                                         Text::styled(
-                                            if network.secured { "Protected" } else { "Open" },
+                                            if network.secured { locale.text("Protected", "保護あり") } else { locale.text("Open", "保護なし") },
                                             TextRole::Caption,
                                         )
                                         .color(Theme::current().colors.text_secondary),
@@ -1385,7 +1392,7 @@ impl SettingsApp {
         let connect_password = self.wifi_password.clone();
         let connected_host = self.wifi_status.clone();
         let connect_status = self.status.clone();
-        let connect = Button::new("Connect")
+        let connect = Button::new(locale.text("Connect", "接続"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled(selected_network.is_some())
@@ -1393,12 +1400,12 @@ impl SettingsApp {
                 let available = connect_networks.get();
                 let index = connect_selection.get();
                 let Some(network) = available.get(index) else {
-                    connect_status.set(String::from("Select a Wi-Fi network."));
+                    connect_status.set(String::from(locale.text("Select a Wi-Fi network.", "Wi-Fi ネットワークを選択してください。")));
                     return;
                 };
                 let password = connect_password.get();
                 if network.secured && !(8..=63).contains(&password.len()) {
-                    connect_status.set(String::from("Wi-Fi passwords must be 8 to 63 bytes."));
+                    connect_status.set(String::from(locale.text("Wi-Fi passwords must be 8 to 63 bytes.", "Wi-Fi のパスワードは8〜63バイトで入力してください。")));
                     return;
                 }
                 match wifi::connect(network, &password) {
@@ -1407,15 +1414,18 @@ impl SettingsApp {
                         if let Ok(status) = wifi::status() {
                             connected_host.set(status);
                         }
-                        connect_status.set(format!("Connecting to {}.", network.ssid));
+                        connect_status.set(match locale {
+                            Locale::English => format!("Connecting to {}.", network.ssid),
+                            Locale::Japanese => format!("{} に接続しています。", network.ssid),
+                        });
                     }
-                    Err(error) => connect_status.set(format!("Unable to connect: {error}")),
+                    Err(error) => connect_status.set(locale.problem("Unable to connect:", "接続できませんでした。", error)),
                 }
             });
 
         let disconnected_host = self.wifi_status.clone();
         let disconnect_status = self.status.clone();
-        let disconnect = Button::new("Disconnect")
+        let disconnect = Button::new(locale.text("Disconnect", "切断"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .enabled(host.connected)
@@ -1424,9 +1434,9 @@ impl SettingsApp {
                     if let Ok(status) = wifi::status() {
                         disconnected_host.set(status);
                     }
-                    disconnect_status.set(String::from("Wi-Fi disconnected."));
+                    disconnect_status.set(String::from(locale.text("Wi-Fi disconnected.", "Wi-Fi を切断しました。")));
                 }
-                Err(error) => disconnect_status.set(format!("Unable to disconnect: {error}")),
+                Err(error) => disconnect_status.set(locale.problem("Unable to disconnect:", "接続を切断できませんでした。", error)),
             });
 
         let password_control: StackChild = if selected_network
@@ -1434,30 +1444,30 @@ impl SettingsApp {
             .is_some_and(|network| network.secured)
         {
             TextField::new(self.wifi_password.binding())
-                .placeholder("Wi-Fi password")
+                .placeholder(locale.text("Wi-Fi password", "Wi-Fi のパスワード"))
                 .secure(true)
                 .frame(
                     Theme::current().layout.form_control_width,
                     Theme::current().layout.large_control_height,
                 )
         } else {
-            Self::secondary("No password required").into_stack_child()
+            Self::secondary(locale.text("No password required", "パスワードは不要です")).into_stack_child()
         };
         Self::page(vec![
             Self::group(
-                "Connections",
+                locale.text("Connections", "接続"),
                 vec![
                     Self::setting_row(
                         "Ethernet",
-                        "Wired network connection",
+                        locale.text("Wired network connection", "有線ネットワーク接続"),
                         self.switch("ethernet_enabled", self.ethernet_enabled.binding()),
                     ),
                     Self::setting_row(
                         "Wi-Fi",
                         if host.available {
-                            "Wireless networking is managed by mBoot"
+                            locale.text("Wireless networking is managed by mBoot", "mBoot が無線ネットワークを管理します")
                         } else {
-                            "No supported wireless adapter was detected"
+                            locale.text("No supported wireless adapter was detected", "対応する無線アダプターが見つかりません")
                         },
                         HStack::new()
                             .alignment(StackAlignment::Center)
@@ -1466,55 +1476,58 @@ impl SettingsApp {
                             .child(enable_wifi),
                     ),
                     Self::value_row(
-                        "Connection Status",
+                        locale.text("Connection Status", "接続状況"),
                         "",
                         if host.connected {
-                            format!("Connected to {}", host.ssid)
+                            match locale {
+                                Locale::English => format!("Connected to {}", host.ssid),
+                                Locale::Japanese => format!("{} に接続中", host.ssid),
+                            }
                         } else if host.available && host.enabled {
-                            String::from("Not connected")
+                            String::from(locale.text("Not connected", "未接続"))
                         } else {
-                            String::from("Unavailable")
+                            String::from(locale.text("Unavailable", "利用できません"))
                         },
                     ),
                     Self::value_row(
-                        "Host Interface",
-                        "mBoot wireless interface",
+                        locale.text("Host Interface", "ホストのインターフェース"),
+                        locale.text("mBoot wireless interface", "mBoot の無線インターフェース"),
                         if host.interface.is_empty() {
-                            "Unavailable"
+                            locale.text("Unavailable", "利用できません")
                         } else {
                             &host.interface
                         },
                     ),
                     Self::value_row(
-                        "Host IP Address",
-                        "Address used by QEMU user networking",
+                        locale.text("Host IP Address", "ホストの IP アドレス"),
+                        locale.text("Address used by QEMU user networking", "QEMU のユーザーネットワークで使うアドレス"),
                         if host.address.is_empty() {
-                            "Not assigned"
+                            locale.text("Not assigned", "割り当てなし")
                         } else {
                             &host.address
                         },
                     ),
                 ],
             ),
-            Self::group("Wi-Fi Networks", network_rows),
+            Self::group(locale.text("Wi-Fi Networks", "Wi-Fi ネットワーク"), network_rows),
             Self::group(
-                "Selected Network",
+                locale.text("Selected Network", "選択中のネットワーク"),
                 vec![
                     Self::setting_row(
-                        "Network",
-                        "Access point selected above",
+                        locale.text("Network", "ネットワーク"),
+                        locale.text("Access point selected above", "一覧で選択したアクセスポイント"),
                         Text::styled(
                             selected_network
                                 .as_ref()
                                 .map(|network| network.ssid.as_str())
-                                .unwrap_or("None"),
+                                .unwrap_or(locale.text("None", "未選択")),
                             TextRole::Caption,
                         ),
                     ),
-                    Self::setting_row("Password", "Stored only by mBoot", password_control),
+                    Self::setting_row(locale.text("Password", "パスワード"), locale.text("Stored only by mBoot", "mBoot のみに保存します"), password_control),
                     Self::setting_row(
-                        "Connection",
-                        "Connect or disconnect the selected network",
+                        locale.text("Connection", "接続操作"),
+                        locale.text("Connect or disconnect the selected network", "選択したネットワークに接続・切断"),
                         HStack::new()
                             .alignment(StackAlignment::Center)
                             .gap(StackGap::Small)
@@ -1524,26 +1537,26 @@ impl SettingsApp {
                 ],
             ),
             Self::group(
-                "IP & DNS",
+                locale.text("IP & DNS", "IP と DNS"),
                 vec![
                     Self::setting_row(
-                        "Configuration",
+                        locale.text("Configuration", "設定方式"),
                         if service_available {
-                            "mochiOS guest network configuration"
+                            locale.text("mochiOS guest network configuration", "mochiOS のネットワーク設定")
                         } else {
-                            "network.service is unavailable"
+                            locale.text("network.service is unavailable", "ネットワークサービスが利用できません")
                         },
                         self.segments("network_mode", self.network_mode.binding())
                             .item(0, "DHCP")
-                            .item(1, "Static")
+                            .item(1, locale.text("Static", "手動"))
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
                             ),
                     ),
                     Self::setting_row(
-                        "IP Address",
-                        "IPv4 address for this interface",
+                        locale.text("IP Address", "IP アドレス"),
+                        locale.text("IPv4 address for this interface", "このインターフェースの IPv4 アドレス"),
                         TextField::new(self.ip_address.binding())
                             .placeholder("0.0.0.0")
                             .enabled(static_enabled)
@@ -1553,8 +1566,8 @@ impl SettingsApp {
                             ),
                     ),
                     Self::setting_row(
-                        "DNS Server",
-                        "Resolver used for domain names",
+                        locale.text("DNS Server", "DNS サーバー"),
+                        locale.text("Resolver used for domain names", "ドメイン名を解決するサーバー"),
                         TextField::new(self.dns_server.binding())
                             .placeholder("0.0.0.0")
                             .enabled(static_enabled)
@@ -1566,16 +1579,16 @@ impl SettingsApp {
                 ],
             ),
             Self::group(
-                "Proxy",
+                locale.text("Proxy", "プロキシ"),
                 vec![
                     Self::setting_row(
-                        "Use Proxy",
-                        "Route HTTP and HTTPS traffic through a proxy",
+                        locale.text("Use Proxy", "プロキシを使用"),
+                        locale.text("Route HTTP and HTTPS traffic through a proxy", "HTTP と HTTPS の通信をプロキシ経由にする"),
                         self.switch("proxy_enabled", self.proxy_enabled.binding()),
                     ),
                     Self::setting_row(
-                        "Proxy Address",
-                        "Host and port",
+                        locale.text("Proxy Address", "プロキシのアドレス"),
+                        locale.text("Host and port", "ホスト名とポート"),
                         TextField::new(self.proxy.binding())
                             .placeholder("proxy.example:8080")
                             .enabled(proxy_enabled)
@@ -1590,6 +1603,7 @@ impl SettingsApp {
     }
 
     fn security_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         let trust = Path::new("/var/lib/certificate/trust-a.json").exists()
             || Path::new("/var/lib/certificate/trust-b.json").exists();
         let revocations = Path::new("/var/lib/certificate/revocations-a.json").exists()
@@ -1600,56 +1614,56 @@ impl SettingsApp {
             .unwrap_or(0);
         Self::page(vec![
             Self::group(
-                "Certificates",
+                locale.text("Certificates", "証明書"),
                 vec![
                     Self::value_row(
-                        "Developer Certificate",
-                        "Certificate used to sign applications",
-                        "Managed by Kome",
+                        locale.text("Developer Certificate", "開発者証明書"),
+                        locale.text("Certificate used to sign applications", "アプリの署名に使用する証明書"),
+                        locale.text("Managed by Kome", "Kome で管理"),
                     ),
                     Self::value_row(
-                        "Installed Certificates",
+                        locale.text("Installed Certificates", "インストール済みの証明書"),
                         "",
                         if trust {
-                            "Trust database installed"
+                            locale.text("Trust database installed", "信頼データベースを導入済み")
                         } else {
-                            "No trust snapshot"
+                            locale.text("No trust snapshot", "信頼情報がありません")
                         },
                     ),
                     Self::value_row(
-                        "Revocation Status",
+                        locale.text("Revocation Status", "失効情報"),
                         "",
                         if revocations {
-                            "Database available"
+                            locale.text("Database available", "データベースあり")
                         } else {
-                            "Unavailable"
+                            locale.text("Unavailable", "利用できません")
                         },
                     ),
                     Self::value_row(
-                        "Trusted Root",
+                        locale.text("Trusted Root", "信頼されたルート証明書"),
                         "",
                         if trust {
                             "mochiOS Root"
                         } else {
-                            "Not installed"
+                            locale.text("Not installed", "未インストール")
                         },
                     ),
                 ],
             ),
             Self::group(
-                "Application Security",
+                locale.text("Application Security", "アプリのセキュリティ"),
                 vec![
                     Self::value_row(
-                        "Persistent Capabilities",
-                        "User-approved application capabilities",
-                        format!("{grants} grants"),
+                        locale.text("Persistent Capabilities", "継続して許可された権限"),
+                        locale.text("User-approved application capabilities", "ユーザーが許可したアプリの権限"),
+                        locale.quantity(grants, ("grant", "grants"), "件"),
                     ),
                     Self::setting_row(
-                        "Unsigned Applications",
-                        "Choose how unsigned applications are handled",
+                        locale.text("Unsigned Applications", "署名のないアプリ"),
+                        locale.text("Choose how unsigned applications are handled", "署名のないアプリの扱いを設定"),
                         self.segments("unsigned_policy", self.unsigned_policy.binding())
-                            .item(0, "Deny")
-                            .disabled_item(1, "Ask")
+                            .item(0, locale.text("Deny", "拒否"))
+                            .disabled_item(1, locale.text("Ask", "確認する"))
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
@@ -1658,29 +1672,29 @@ impl SettingsApp {
                 ],
             ),
             Self::group(
-                "Security Events",
+                locale.text("Security Events", "セキュリティイベント"),
                 vec![Self::value_row(
-                    "Event History",
-                    "Recorded security and policy decisions",
-                    format!("{events} events"),
+                    locale.text("Event History", "イベント履歴"),
+                    locale.text("Recorded security and policy decisions", "セキュリティとポリシーの判断記録"),
+                    locale.quantity(events, ("event", "events"), "件"),
                 )],
             ),
             Self::group(
-                "Diagnostics & Privacy",
-                std::iter::once(self.privacy.view().into_stack_child())
+                locale.text("Diagnostics & Privacy", "診断とプライバシー"),
+                std::iter::once(self.privacy.view(locale).into_stack_child())
                     .chain([
                         Self::value_row(
-                            "Crash Upload",
-                            "Individual confirmation and transport are not connected",
-                            "Not sending",
+                            locale.text("Crash Upload", "クラッシュレポートの送信"),
+                            locale.text("Individual confirmation and transport are not connected", "送信の確認と転送は未接続です"),
+                            locale.text("Not sending", "送信していません"),
                         ),
                         Self::setting_row(
-                            "Local Crash Reports",
-                            "View details, reopen an application, or export a report",
-                            Button::new("View Reports…").on_click({
+                            locale.text("Local Crash Reports", "保存されたクラッシュレポート"),
+                            locale.text("View details, reopen an application, or export a report", "詳細の表示、アプリの再起動、レポートの書き出し"),
+                            Button::new(locale.text("View Reports…", "レポートを表示…")).on_click({
                                 let diagnostics = self.diagnostics.clone();
                                 move || {
-                                    diagnostics.history();
+                                    diagnostics.history(locale);
                                     let _ = viewkit::request_new_window();
                                 }
                             }),
@@ -1703,6 +1717,7 @@ impl SettingsApp {
     }
 
     fn applications_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         if !self.applications_loaded.replace(true) {
             self.applications.set(load_applications());
         }
@@ -1730,7 +1745,7 @@ impl SettingsApp {
                 .alignment(StackAlignment::Stretch)
                 .gap(StackGap::None)
                 .child(Text::styled(application.name.clone(), TextRole::Label).weight(600))
-                .child(Self::secondary(application.developer.clone()));
+                .child(Self::secondary(application.developer.as_deref().unwrap_or(locale.text("Unknown developer", "開発元不明"))));
             rows = rows.child(
                 Button::new(application.name.clone())
                     .content_padding(false)
@@ -1749,9 +1764,8 @@ impl SettingsApp {
                                     Theme::current().controls.height,
                                 ))
                                 .child(labels.layout().flex_grow(1.0))
-                                .child(Self::secondary(format!(
-                                    "{} grants",
-                                    application_grants(&application.executable).len()
+                                .child(Self::secondary(locale.quantity(
+                                    application_grants(&application.executable).len(), ("grant", "grants"), "件の権限",
                                 )))
                                 .child(
                                     Icon::new(SymbolName::ChevronRight)
@@ -1772,7 +1786,7 @@ impl SettingsApp {
             visible += 1;
         }
         if visible == 0 {
-            rows = rows.child(Self::secondary("No matching applications"));
+            rows = rows.child(Self::secondary(locale.text("No matching applications", "該当するアプリはありません")));
         }
 
         let details: StackChild = if let Some(application) = applications.get(selected_index) {
@@ -1780,27 +1794,33 @@ impl SettingsApp {
             let executable = application.executable.clone();
             let app_name = application.name.clone();
             let status = self.status.clone();
-            let revoke = Button::new("Revoke All")
+            let revoke = Button::new(locale.text("Revoke All", "すべて取り消す"))
                 .size(ButtonSize::Small)
                 .style(ButtonStyle::Standard)
                 .enabled(!grants.is_empty())
                 .on_click(move || {
                     status.set(match revoke_application_grants(&executable) {
-                        Ok(count) => format!("Revoked {count} grants for {app_name}."),
-                        Err(error) => format!("Unable to revoke capabilities: {error}"),
+                        Ok(count) => {
+                            let amount = locale.quantity(count, ("grant", "grants"), "件");
+                            match locale {
+                                Locale::English => format!("Revoked {amount} for {app_name}."),
+                                Locale::Japanese => format!("{app_name} の権限を{amount}取り消しました。"),
+                            }
+                        }
+                        Err(error) => locale.problem("Unable to revoke capabilities:", "権限を取り消せませんでした。", error),
                     });
                 });
             let mut grant_rows = Vec::new();
             if grants.is_empty() {
-                grant_rows.push(Self::value_row("Capabilities", "", "No persistent grants"));
+                grant_rows.push(Self::value_row(locale.text("Capabilities", "権限"), "", locale.text("No persistent grants", "継続して許可された権限はありません")));
             } else {
                 for capability in grants {
-                    grant_rows.push(Self::value_row(capability, "", "Granted"));
+                    grant_rows.push(Self::value_row(capability, "", locale.text("Granted", "許可済み")));
                 }
             }
             grant_rows.push(Self::setting_row(
-                "Revoke Capabilities",
-                "Remove every persistent grant for this application",
+                locale.text("Revoke Capabilities", "権限を取り消す"),
+                locale.text("Remove every persistent grant for this application", "このアプリに継続して許可した権限をすべて取り消す"),
                 revoke,
             ));
             VStack::new()
@@ -1821,14 +1841,14 @@ impl SettingsApp {
                                 .gap(StackGap::None)
                                 .child(Text::styled(application.name.clone(), TextRole::TitleSmall))
                                 .child(Self::secondary(application.bundle_id.clone()))
-                                .child(Self::secondary(application.developer.clone())),
+                                .child(Self::secondary(application.developer.as_deref().unwrap_or(locale.text("Unknown developer", "開発元不明")))),
                         ),
                 )
-                .child(Self::group("Capabilities", grant_rows))
+                .child(Self::group(locale.text("Capabilities", "権限"), grant_rows))
                 .into_stack_child()
                 .flex_shrink(0.0)
         } else {
-            Self::secondary("No applications installed").into_stack_child()
+            Self::secondary(locale.text("No applications installed", "インストール済みのアプリはありません")).into_stack_child()
         };
 
         if self.application_detail_open.get() {
@@ -1840,7 +1860,7 @@ impl SettingsApp {
                     .gap(StackGap::Large)
                     .child(
                         HStack::new().child(
-                            Button::new("All Applications")
+                            Button::new(locale.text("All Applications", "すべてのアプリ"))
                                 .content(
                                     HStack::new()
                                         .gap(StackGap::Small)
@@ -1848,7 +1868,7 @@ impl SettingsApp {
                                             Icon::new(SymbolName::ChevronLeft)
                                                 .size(Theme::current().layout.compact_icon_size),
                                         )
-                                        .child(Text::label("All Applications")),
+                                        .child(Text::label(locale.text("All Applications", "すべてのアプリ"))),
                                 )
                                 .style(ButtonStyle::Ghost)
                                 .size(ButtonSize::Small)
@@ -1867,18 +1887,19 @@ impl SettingsApp {
                 .gap(StackGap::Large)
                 .child(
                     TextField::new(self.application_search.binding())
-                        .placeholder("Search Applications")
+                        .placeholder(locale.text("Search Applications", "アプリを検索"))
                         .leading_symbol(SymbolName::Search)
                         .height(Theme::current().controls.height),
                 )
                 .child(Self::group(
-                    "Installed Applications",
+                    locale.text("Installed Applications", "インストール済みのアプリ"),
                     vec![rows.into_stack_child()],
                 )),
         )
     }
 
     fn default_apps_page(&self) -> Box<dyn View + 'static> {
+        let locale = self.locale();
         if !self.associations_loaded.replace(true) {
             let applications = load_applications();
             self.file_associations
@@ -1892,7 +1913,7 @@ impl SettingsApp {
                 .iter()
                 .find(|handler| handler.bundle_id == association.default_bundle_id)
                 .map(|handler| handler.name.clone())
-                .unwrap_or_else(|| String::from("Not set"));
+                .unwrap_or_else(|| String::from(locale.text("Not set", "未設定")));
             let mut picker = Picker::new(current).radius(CornerRadius::Small);
             for handler in association.handlers {
                 let extension = association.extension.clone();
@@ -1909,19 +1930,20 @@ impl SettingsApp {
                                 item.default_bundle_id = bundle_id.clone();
                             }
                             associations.set(updated);
-                            status.set(format!(
-                                ".{extension} files will now open with the selected application."
-                            ));
+                            status.set(match locale {
+                                Locale::English => format!(".{extension} files will now open with the selected application."),
+                                Locale::Japanese => format!("今後、.{extension} ファイルは選択したアプリで開きます。"),
+                            });
                         }
                         Err(error) => {
-                            status.set(format!("Unable to change the default application: {error}"))
+                            status.set(locale.problem("Unable to change the default application:", "既定のアプリを変更できませんでした。", error))
                         }
                     }
                 });
             }
             rows.push(Self::setting_row(
                 format!(".{}", association.extension),
-                "Default application",
+                locale.text("Default application", "既定のアプリ"),
                 picker.frame(
                     Theme::current().layout.form_control_width,
                     Theme::current().controls.height,
@@ -1930,12 +1952,12 @@ impl SettingsApp {
         }
         if rows.is_empty() {
             rows.push(Self::value_row(
-                "File Associations",
-                "Install an application that declares supported document types",
-                "No supported file types",
+                locale.text("File Associations", "ファイルの関連付け"),
+                locale.text("Install an application that declares supported document types", "対応するファイルの種類を宣言したアプリをインストールしてください"),
+                locale.text("No supported file types", "対応するファイルの種類がありません"),
             ));
         }
-        Self::page(vec![Self::group("File Types", rows)])
+        Self::page(vec![Self::group(locale.text("File Types", "ファイルの種類"), rows)])
     }
 
     fn current_preferences(&self) -> Preferences {
@@ -1993,7 +2015,7 @@ impl SettingsApp {
     fn from_preferences(preferences: Preferences) -> Self {
         Self {
             diagnostics: diagnostics::Controller::new(),
-            privacy: privacy::Controller::new(),
+            privacy: privacy::Controller::new(Locale::from_preference(&preferences.language)),
             switch_interactions: RefCell::new(BTreeMap::new()),
             slider_interactions: RefCell::new(BTreeMap::new()),
             segment_interactions: RefCell::new(BTreeMap::new()),
@@ -2090,7 +2112,7 @@ impl App for SettingsApp {
         if window == viewkit::app::WindowId::PRIMARY {
             self.window()
         } else {
-            self.diagnostics.window()
+            self.diagnostics.window(self.locale())
         }
     }
 
@@ -2098,7 +2120,7 @@ impl App for SettingsApp {
         if window == viewkit::app::WindowId::PRIMARY {
             self.body(context)
         } else {
-            self.diagnostics.view()
+            self.diagnostics.view(self.locale())
         }
     }
 }
@@ -2190,8 +2212,7 @@ fn load_applications() -> Vec<ApplicationInfo> {
         let Some(entry_name) = parse_string_field(&content, "entry") else {
             continue;
         };
-        let developer = parse_string_field(&content, "vendor")
-            .unwrap_or_else(|| String::from("Unknown developer"));
+        let developer = parse_string_field(&content, "vendor");
         let icon = parse_string_field(&content, "icon")
             .and_then(|icon_name| load_application_icon(&app_root.join(icon_name)));
         let document_extensions = parse_string_array_field(&content, "document_extensions")
@@ -2421,10 +2442,7 @@ fn current_datetime(locale: Locale) -> String {
     };
     let hour = seconds_in_day / 3_600;
     let minute = (seconds_in_day % 3_600) / 60;
-    match locale {
-        Locale::English => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC"),
-        Locale::Japanese => format!("{year:04}年{month}月{day}日 {hour:02}:{minute:02} UTC"),
-    }
+    format!("{} {hour:02}:{minute:02} UTC", locale.date(year, month, day))
 }
 
 fn civil_date(days: i64) -> Option<(i64, i64, i64)> {
@@ -2626,6 +2644,50 @@ mod layout_tests {
             text_bounds(&notifications, locale.text("Application Notifications", "アプリの通知"), 200.0);
             assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Switch
                 && node.label.as_deref() == Some(locale.text("Focus Mode", "集中モード")) && node.focusable));
+        }
+    }
+
+    #[test]
+    fn remaining_pages_show_localized_actions_and_empty_states() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.users_loaded.set(true);
+            app.network_loaded.set(true);
+            app.applications_loaded.set(true);
+            app.associations_loaded.set(true);
+
+            for (section, expected) in [
+                (Section::Account, locale.text("No users available", "表示できるユーザーはいません")),
+                (Section::Network, locale.text("Connection Status", "接続状況")),
+                (Section::Security, locale.text("Developer Certificate", "開発者証明書")),
+                (Section::DefaultApps, locale.text("No supported file types", "対応するファイルの種類がありません")),
+                (Section::Applications, locale.text("No matching applications", "該当するアプリはありません")),
+            ] {
+                app.section.set(section.index());
+                for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                    let (list, _) = paint(&app, 640.0, &theme);
+                    let label = text_bounds(&list, expected, 200.0);
+                    assert!(label.origin.x + label.size.width <= 640.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostics_and_privacy_surfaces_use_the_settings_locale() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            let theme = Theme::MATERIAL_LIGHT;
+            let mut text = TextMeasurer::new();
+            let mut list = DisplayList::new();
+            let bounds = Rect::new(0.0, 0.0, 800.0, 760.0);
+            app.diagnostics.view(locale).paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text));
+            text_bounds(&list, locale.text("Crash Reports", "クラッシュレポート"), 0.0);
+            text_bounds(&list, locale.text("No local crash reports.", "保存されたクラッシュレポートはありません。"), 0.0);
+
+            let mut list = DisplayList::new();
+            app.privacy.view(locale).paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text));
+            text_bounds(&list, locale.text("Save Choices…", "選択内容を保存…"), 0.0);
         }
     }
 
