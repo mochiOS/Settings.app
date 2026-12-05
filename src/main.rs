@@ -417,16 +417,11 @@ struct ApplicationInfo {
     bundle_id: String,
     developer: Option<String>,
     executable: String,
-    icon: Option<ImageData>,
     view_extensions: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileAssociationSetting {
-    extension: String,
-    handlers: Vec<AssociationApplication>,
-    default_bundle_id: Option<String>,
-}
+// A missing entry means the lookup failed; a present None means no default is set.
+type FileDefaults = BTreeMap<String, Option<String>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AssociationApplication {
@@ -500,10 +495,11 @@ struct SettingsApp {
     notification_focus_enabled: State<bool>,
     notification_disabled_bundle_ids: State<Vec<String>>,
     applications: CatalogRead<Vec<ApplicationInfo>>,
+    application_icons: CatalogRead<BTreeMap<String, ImageData>>,
     selected_application: State<usize>,
     application_detail_open: State<bool>,
     application_search: State<String>,
-    file_associations: CatalogRead<Vec<FileAssociationSetting>>,
+    file_defaults: CatalogRead<FileDefaults>,
     page_scroll: ScrollState,
     sidebar_scroll: ScrollState,
 }
@@ -1813,6 +1809,9 @@ impl SettingsApp {
             Some(Err(())) => return self.catalog_status(true),
             None => return self.catalog_status(false),
         };
+        let icons = self.application_icons.get(load_application_icons)
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let grants_text = fs::read_to_string(GRANTS_PATH).unwrap_or_default();
         let selected_index = self
             .selected_application
@@ -1852,7 +1851,7 @@ impl SettingsApp {
                                 .gap(StackGap::Small)
                                 .child(Self::application_icon(
                                     &application.name,
-                                    application.icon.clone(),
+                                    icons.get(&application.bundle_id).cloned(),
                                     Theme::current().controls.height,
                                 ))
                                 .child(labels.layout().flex_grow(1.0))
@@ -1924,7 +1923,7 @@ impl SettingsApp {
                         .gap(StackGap::Medium)
                         .child(Self::application_icon(
                             &application.name,
-                            application.icon.clone(),
+                            icons.get(&application.bundle_id).cloned(),
                             Theme::current().spacing.triple_extra_large,
                         ))
                         .child(
@@ -1997,34 +1996,45 @@ impl SettingsApp {
             Some(Err(())) => return self.catalog_status(true),
             None => return self.catalog_status(false),
         };
-        let associations = match self.file_associations.get(move || Ok(load_file_associations(&applications))) {
-            Some(Ok(associations)) => associations,
-            Some(Err(())) => return self.catalog_status(true),
-            None => return self.catalog_status(false),
+        let associations = file_association_handlers(&applications);
+        let defaults = if associations.is_empty() {
+            Some(Ok(FileDefaults::new()))
+        } else {
+            let extensions = associations.keys().cloned().collect::<Vec<_>>();
+            self.file_defaults.get(move || Ok(extensions.into_iter()
+                .filter_map(|extension| {
+                    resolve_default_application(&extension).ok().map(|value| (extension, value))
+                })
+                .collect()))
         };
         let mut rows = Vec::new();
-        for association in associations {
-            let current = association
-                .handlers
-                .iter()
-                .find(|handler| Some(&handler.bundle_id) == association.default_bundle_id.as_ref())
-                .map(|handler| handler.name.clone())
-                .unwrap_or_else(|| String::from(locale.text("Not set", "未設定")));
-            let mut picker = Picker::new(current).radius(CornerRadius::Small);
-            for handler in association.handlers {
-                let extension = association.extension.clone();
-                let bundle_id = handler.bundle_id.clone();
-                let associations = self.file_associations.result.clone();
+        for (extension, handlers) in associations {
+            let current = match &defaults {
+                None => locale.text("Checking…", "確認中…"),
+                Some(Err(())) => locale.text("Unavailable", "取得できません"),
+                Some(Ok(values)) => match values.get(&extension) {
+                    Some(None) => locale.text("Not set", "未設定"),
+                    Some(Some(bundle_id)) => handlers.iter()
+                        .find(|handler| &handler.bundle_id == bundle_id)
+                        .map(|handler| handler.name.as_str())
+                        .unwrap_or_else(|| locale.text("Unavailable", "取得できません")),
+                    None => locale.text("Unavailable", "取得できません"),
+                },
+            };
+            let mut picker = Picker::new(current)
+                .radius(CornerRadius::Small)
+                .enabled(defaults.is_some());
+            for handler in handlers {
+                let extension = extension.clone();
+                let bundle_id = handler.bundle_id;
+                let defaults = self.file_defaults.result.clone();
                 let status = self.status.clone();
                 picker = picker.option(handler.name, move || {
                     match set_default_application(&extension, &bundle_id) {
                         Ok(()) => {
-                            if let Some(Ok(mut updated)) = associations.get() {
-                                if let Some(item) = updated.iter_mut().find(|item| item.extension == extension) {
-                                    item.default_bundle_id = Some(bundle_id.clone());
-                                }
-                                associations.set(Some(Ok(updated)));
-                            }
+                            let mut updated = defaults.get().and_then(Result::ok).unwrap_or_default();
+                            updated.insert(extension.clone(), Some(bundle_id.clone()));
+                            defaults.set(Some(Ok(updated)));
                             status.set(match locale {
                                 Locale::English => format!(".{extension} files will now open with the selected application."),
                                 Locale::Japanese => format!("今後、.{extension} ファイルは選択したアプリで開きます。"),
@@ -2037,7 +2047,7 @@ impl SettingsApp {
                 });
             }
             rows.push(Self::setting_row(
-                format!(".{}", association.extension),
+                format!(".{extension}"),
                 locale.text("Default application", "既定のアプリ"),
                 picker.frame(
                     Theme::current().layout.form_control_width,
@@ -2189,10 +2199,11 @@ impl SettingsApp {
             notification_focus_enabled: State::new(false),
             notification_disabled_bundle_ids: State::new(Vec::new()),
             applications: CatalogRead::new(),
+            application_icons: CatalogRead::new(),
             selected_application: State::new(0),
             application_detail_open: State::new(false),
             application_search: State::new(String::new()),
-            file_associations: CatalogRead::new(),
+            file_defaults: CatalogRead::new(),
             page_scroll: ScrollState::new(),
             sidebar_scroll: ScrollState::new(),
         }
@@ -2305,11 +2316,6 @@ impl SettingsApp {
 fn load_applications() -> Result<Vec<ApplicationInfo>, ()> {
     let catalog = DocumentIconResolver::new().map_err(|_| ())?;
     Ok(catalog.installed_applications().map(|application| {
-        let icon = application.icon().ok().flatten().and_then(|icon| match icon.format {
-            DocumentIconFormat::Svg => SvgData::decode_isolated(icon.data()).ok()
-                .and_then(|svg| ImageData::from_svg(&svg, 72, 72).ok()),
-            DocumentIconFormat::Png => ImageData::thumbnail_from_bytes(icon.data(), 72, 72).ok(),
-        });
         let view_extensions = application.document_roles()
             .filter(|roles| roles.bits() & AssociationRoles::VIEW.bits() != 0)
             .map(|_| application.document_extensions().iter()
@@ -2321,56 +2327,55 @@ fn load_applications() -> Result<Vec<ApplicationInfo>, ()> {
             bundle_id: application.bundle_id().to_owned(),
             developer: application.vendor().map(str::to_owned),
             executable: application.executable().to_string_lossy().into_owned(),
-            icon,
             view_extensions,
         }
     }).collect())
 }
 
-fn load_file_associations(applications: &[ApplicationInfo]) -> Vec<FileAssociationSetting> {
-    let mut extensions = applications
-        .iter()
-        .flat_map(|application| application.view_extensions.iter().cloned())
-        .collect::<Vec<_>>();
-    extensions.sort();
-    extensions.dedup();
-    extensions
-        .into_iter()
-        .filter_map(|extension| {
-            let handlers = applications
-                .iter()
-                .filter(|application| application.view_extensions.contains(&extension))
-                .map(|application| AssociationApplication {
-                    name: application.name.clone(),
-                    bundle_id: application.bundle_id.clone(),
-                })
-                .collect::<Vec<_>>();
-            if handlers.is_empty() {
-                return None;
+fn load_application_icons() -> Result<BTreeMap<String, ImageData>, ()> {
+    let catalog = DocumentIconResolver::new().map_err(|_| ())?;
+    Ok(catalog.installed_applications().filter_map(|application| {
+        let icon = application.icon().ok().flatten()?;
+        let image = match icon.format {
+            DocumentIconFormat::Svg => {
+                let svg = SvgData::decode_isolated(icon.data()).ok()?;
+                ImageData::from_svg(&svg, 72, 72).ok()?
             }
-            let default_bundle_id = resolve_default_application(&extension)
-                .filter(|bundle_id| {
-                    handlers
-                        .iter()
-                        .any(|handler| &handler.bundle_id == bundle_id)
-                });
-            Some(FileAssociationSetting {
-                extension,
-                handlers,
-                default_bundle_id,
-            })
-        })
-        .collect()
+            DocumentIconFormat::Png => ImageData::thumbnail_from_bytes(icon.data(), 72, 72).ok()?,
+        };
+        Some((application.bundle_id().to_owned(), image))
+    }).collect())
+}
+
+fn file_association_handlers(applications: &[ApplicationInfo]) -> BTreeMap<String, Vec<AssociationApplication>> {
+    let mut handlers = BTreeMap::<_, Vec<AssociationApplication>>::new();
+    for application in applications {
+        for extension in &application.view_extensions {
+            let options = handlers.entry(extension.clone()).or_default();
+            if options.iter().any(|handler| handler.bundle_id == application.bundle_id) {
+                continue;
+            }
+            options.push(AssociationApplication {
+                name: application.name.clone(),
+                bundle_id: application.bundle_id.clone(),
+            });
+        }
+    }
+    handlers
 }
 
 #[cfg(target_os = "mochios")]
-fn resolve_default_application(extension: &str) -> Option<String> {
-    appcore::document::resolve_default(extension, "", AssociationRoles::VIEW).ok()
+fn resolve_default_application(extension: &str) -> Result<Option<String>, appcore::Error> {
+    match appcore::document::resolve_default(extension, "", AssociationRoles::VIEW) {
+        Ok(bundle_id) => Ok(Some(bundle_id)),
+        Err(error) if error.system_code().map(|code| -code as u64) == Some(mochi_user_platform::syscall::ENOENT) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(not(target_os = "mochios"))]
-fn resolve_default_application(_extension: &str) -> Option<String> {
-    None
+fn resolve_default_application(_extension: &str) -> Result<Option<String>, appcore::Error> {
+    Ok(None)
 }
 
 #[cfg(target_os = "mochios")]
@@ -2486,7 +2491,7 @@ fn main() -> Result<(), ViewKitError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ApplicationInfo, Section, civil_date, load_file_associations, section_matches_search};
+    use super::{ApplicationInfo, Section, civil_date, file_association_handlers, section_matches_search};
 
     #[test]
     fn settings_search_matches_category_names_and_descriptions() {
@@ -2503,19 +2508,18 @@ mod tests {
     }
 
     #[test]
-    fn viewing_associations_do_not_invent_a_default_on_lookup_failure() {
+    fn viewing_associations_group_declared_handlers_by_type() {
         let viewer = ApplicationInfo {
             name: "Viewer".into(),
             bundle_id: "org.example.viewer".into(),
             developer: None,
             executable: "/system/applications/Viewer.app/entry.elf".into(),
-            icon: None,
-            view_extensions: vec!["png".into()],
+            view_extensions: vec!["webp".into(), "png".into(), "png".into()],
         };
-        let association = load_file_associations(&[viewer]).remove(0);
-        assert_eq!(association.extension, "png");
-        assert_eq!(association.handlers[0].bundle_id, "org.example.viewer");
-        assert_eq!(association.default_bundle_id, None);
+        let associations = file_association_handlers(&[viewer]);
+        assert_eq!(associations.keys().map(String::as_str).collect::<Vec<_>>(), ["png", "webp"]);
+        assert_eq!(associations["png"].len(), 1);
+        assert_eq!(associations["png"][0].bundle_id, "org.example.viewer");
     }
 }
 
@@ -2766,13 +2770,43 @@ mod layout_tests {
     }
 
     #[test]
+    fn default_apps_show_file_types_while_current_values_are_loading() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::DefaultApps.index());
+            app.applications.result.set(Some(Ok(vec![ApplicationInfo {
+                name: "Viewer".into(),
+                bundle_id: "org.example.viewer".into(),
+                developer: None,
+                executable: "/applications/Viewer.app/entry.elf".into(),
+                view_extensions: vec!["bmp".into(), "png".into(), "jpg".into()],
+            }])));
+            app.file_defaults.subscription.replace(Some(UiSubscription::new(|| {}).unwrap()));
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                app.file_defaults.result.set(None);
+                let (pending, _) = paint(&app, 760.0, &theme);
+                text_bounds(&pending, ".bmp", 200.0);
+                text_bounds(&pending, locale.text("Checking…", "確認中…"), 200.0);
+
+                app.file_defaults.result.set(Some(Ok(BTreeMap::from([
+                    ("bmp".into(), None),
+                    ("jpg".into(), Some("org.example.viewer".into())),
+                ]))));
+                let (loaded, _) = paint(&app, 760.0, &theme);
+                text_bounds(&loaded, locale.text("Not set", "未設定"), 200.0);
+                text_bounds(&loaded, "Viewer", 200.0);
+                text_bounds(&loaded, locale.text("Unavailable", "取得できません"), 200.0);
+            }
+        }
+    }
+
+    #[test]
     fn remaining_pages_show_localized_actions_and_empty_states() {
         for locale in Locale::AVAILABLE {
             let app = app_in(locale);
             app.users_loaded.set(true);
             app.network_loaded.set(true);
             app.applications.result.set(Some(Ok(Vec::new())));
-            app.file_associations.result.set(Some(Ok(Vec::new())));
 
             for (section, expected) in [
                 (Section::Account, locale.text("No users available", "表示できるユーザーはいません")),
