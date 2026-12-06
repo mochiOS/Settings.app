@@ -44,6 +44,42 @@ struct AutosaveState {
     failed: Option<Preferences>,
 }
 
+impl AutosaveState {
+    fn save(
+        &mut self,
+        snapshot: &Preferences,
+        status: &State<String>,
+        consent: &State<bool>,
+        write: impl FnOnce(&Preferences, &Preferences) -> std::io::Result<()>,
+    ) -> bool {
+        self.pending = None;
+        if snapshot == &self.persisted {
+            return true;
+        }
+        match write(snapshot, &self.persisted) {
+            Ok(()) => {
+                self.persisted = snapshot.clone();
+                self.failed = None;
+                if !snapshot.diagnostics_enabled {
+                    consent.set_if_changed(false);
+                }
+                let message = status.get();
+                if Locale::AVAILABLE.iter().any(|locale| message.starts_with(locale.save_failure_prefix())) {
+                    status.set(String::new());
+                }
+                let _ = viewkit::appearance::notify_changed();
+                true
+            }
+            Err(error) => {
+                self.failed = Some(snapshot.clone());
+                let locale = Locale::from_preference(&snapshot.language);
+                status.set(format!("{} {error}", locale.save_failure_prefix()));
+                false
+            }
+        }
+    }
+}
+
 struct SettingsLayer<C> {
     content: C,
     snapshot: Preferences,
@@ -194,28 +230,7 @@ impl<C: View> View for SettingsLayer<C> {
             context.request_redraw_in_at(bounds, deadline);
             return;
         }
-        let result = self.snapshot.save_changed(&state.persisted);
-        match result {
-            Ok(()) => {
-                state.persisted = self.snapshot.clone();
-                state.pending = None;
-                state.failed = None;
-                if !self.snapshot.diagnostics_enabled {
-                    self.consent.set_if_changed(false);
-                }
-                let status = self.status.get();
-                if Locale::AVAILABLE.iter().any(|locale| status.starts_with(locale.save_failure_prefix())) {
-                    self.status.set(String::new());
-                }
-                let _ = viewkit::appearance::notify_changed();
-            }
-            Err(error) => {
-                state.pending = None;
-                state.failed = Some(self.snapshot.clone());
-                let locale = Locale::from_preference(&self.snapshot.language);
-                self.status.set(format!("{} {error}", locale.save_failure_prefix()));
-            }
-        }
+        state.save(&self.snapshot, &self.status, &self.consent, Preferences::save_changed);
     }
 
     fn handle_event(
@@ -2265,6 +2280,17 @@ impl App for SettingsApp {
             self.diagnostics.view(self.locale())
         }
     }
+
+    fn close_requested(&mut self) -> bool {
+        let snapshot = self.current_preferences();
+        self.autosave.borrow_mut().save(
+            &snapshot, &self.status, &self.diagnostics_consent, Preferences::save_changed,
+        )
+    }
+
+    fn close_requested_for_window(&mut self, window: viewkit::app::WindowId) -> bool {
+        window != viewkit::app::WindowId::PRIMARY || self.close_requested()
+    }
 }
 
 impl SettingsApp {
@@ -2543,6 +2569,38 @@ mod tests {
         assert!(section_matches_search(Section::General, "DEVICE"));
         assert!(section_matches_search(Section::Security, "execution"));
         assert!(!section_matches_search(Section::Appearance, "network"));
+    }
+
+    #[test]
+    fn saving_during_close_commits_the_latest_text_size_and_can_retry_after_failure() {
+        use super::{AutosaveState, Instant, Locale, Preferences, State, AUTOSAVE_DELAY};
+
+        let previous = Preferences { font_size: 10.0, ..Preferences::default() };
+        let latest = Preferences { font_size: 24.0, ..previous.clone() };
+        let status = State::new(String::new());
+        let consent = State::new(false);
+        let mut state = AutosaveState {
+            persisted: previous.clone(),
+            pending: Some((latest.clone(), Instant::now() + AUTOSAVE_DELAY)),
+            failed: None,
+        };
+        assert!(!state.save(&latest, &status, &consent, |_, _| {
+            Err(std::io::Error::other("fixture write failed"))
+        }));
+        assert_eq!(state.persisted, previous);
+        assert_eq!(state.failed.as_ref(), Some(&latest));
+        assert!(status.get().starts_with(Locale::from_preference(&latest.language).save_failure_prefix()));
+
+        let mut written = Vec::new();
+        assert!(state.save(&latest, &status, &consent, |next, prior| {
+            written.push((next.font_size, prior.font_size));
+            Ok(())
+        }));
+        assert_eq!(written, [(24.0, 10.0)]);
+        assert_eq!(state.persisted, latest);
+        assert!(state.pending.is_none() && state.failed.is_none());
+        assert!(status.get().is_empty());
+        assert!(state.save(&latest, &status, &consent, |_, _| panic!("clean close wrote settings twice")));
     }
 
     #[test]
