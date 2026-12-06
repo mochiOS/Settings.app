@@ -27,16 +27,11 @@ use viewkit::{
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(450);
 
-fn navigation_scrollbar_gutter(theme: &Theme) -> f32 {
-    theme.scrollbar.thickness + theme.scrollbar.inset
-        + theme.scrollbar.horizontal_offset + theme.spacing.extra_small
-}
-
 fn navigation_preferred_width(theme: &Theme, font_size: f32) -> f32 {
     let base = theme.layout.navigation_sidebar_width;
     // Only reserve more room for labels and search text. Icons, spacing and
     // scrollbar dimensions remain governed by the interface scale.
-    let fixed = navigation_scrollbar_gutter(theme) + 3.0 * theme.spacing.medium
+    let fixed = Scroll::vertical_scrollbar_space(theme.scrollbar) + 3.0 * theme.spacing.medium
         + 2.0 * theme.list.row_padding + theme.layout.list_leading_size;
     let text_extra = (font_size / DEFAULT_FONT_SIZE - 1.0).max(0.0);
     base + (base - fixed).max(0.0) * text_extra
@@ -670,10 +665,7 @@ impl SettingsApp {
         if primary.is_empty() && system.is_empty() {
             content = content.child(Self::secondary(locale.text("No matching settings", "該当する設定はありません")));
         }
-        let theme = Theme::current();
-        Padding::only(0.0, navigation_scrollbar_gutter(&theme), 0.0, 0.0)
-            .content(content)
-            .into_stack_child()
+        content.into_stack_child()
     }
 
     fn detail_header(&self) -> StackChild {
@@ -2271,6 +2263,7 @@ impl SettingsApp {
                 Scroll::new(self.page_scroll.clone())
                     .axis(ScrollAxis::Vertical)
                     .scrollbar(ScrollBarVisibility::Automatic)
+                    .reserve_vertical_scrollbar_space()
                     .content(
                         ContentArea::pane(
                             VStack::new()
@@ -2294,6 +2287,7 @@ impl SettingsApp {
             content: NavigationSplitView::new(
                 Scroll::new(self.sidebar_scroll.clone())
                     .axis(ScrollAxis::Vertical)
+                    .reserve_vertical_scrollbar_space()
                     .content(self.sidebar()),
                 detail,
             )
@@ -2644,6 +2638,34 @@ mod layout_tests {
     }
 
     #[test]
+    fn enlarged_detail_control_bounds_end_before_the_scroll_thumb() {
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for locale in Locale::AVAILABLE {
+                let app = app_in(locale);
+                app.section.set(Section::Accessibility.index());
+                app.font_size.set(24.0);
+                let (display, nodes) = paint(&app, 860.0, &theme);
+                let split = navigation_preferred_width(&theme, 24.0);
+                let thumb = display.commands().iter().find_map(|command| match command {
+                    DrawCommand::FillRoundedRect { rect, color, .. }
+                        if *color == theme.scrollbar.thumb_color
+                            && rect.origin.x > split
+                            && rect.size.height > rect.size.width => Some(rect),
+                    _ => None,
+                }).expect("the enlarged Settings content must scroll");
+                let controls: Vec<_> = nodes.iter().filter(|node| {
+                    node.focusable && node.bounds.origin.x > split
+                }).collect();
+                assert!(!controls.is_empty());
+                for control in controls {
+                    let right = control.bounds.origin.x + control.bounds.size.width;
+                    assert!(right < thumb.origin.x, "detail control reaches the scroll thumb");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn accessibility_text_size_widens_navigation_at_desktop_widths() {
         for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
             assert_eq!(navigation_preferred_width(&theme, DEFAULT_FONT_SIZE), theme.layout.navigation_sidebar_width);
@@ -2858,16 +2880,18 @@ mod layout_tests {
                 let pane = list.commands().iter().find_map(|cmd| match cmd {
                     DrawCommand::FillRect { rect, color }
                         if rect.origin.x > 0.0 && rect.origin.y == 0.0
-                            && rect.size.height == 460.0 && *color == theme.surface.pane_background => Some(*rect),
+                            && rect.size.height == 460.0 && rect.origin.x + rect.size.width == width
+                            && *color == theme.surface.pane_background => Some(*rect),
                     _ => None,
                 }).expect("a standard detail pane must reach the top edge");
                 assert_eq!(list.commands().iter().rev().find_map(|cmd| match cmd {
                     DrawCommand::FillRect { rect, color } if *rect == pane => Some(*color),
                     _ => None,
                 }), Some(theme.surface.pane_background));
-                let content_width = (pane.size.width - theme.spacing.extra_large * 2.)
+                let viewport_width = pane.size.width - Scroll::vertical_scrollbar_space(theme.scrollbar);
+                let content_width = (viewport_width - theme.spacing.extra_large * 2.)
                     .min(theme.layout.content_max_width);
-                assert_eq!(heading.origin.x, pane.origin.x + (pane.size.width - content_width) / 2. + theme.spacing.large);
+                assert_eq!(heading.origin.x, pane.origin.x + (viewport_width - content_width) / 2. + theme.spacing.large);
             }
         }
     }
