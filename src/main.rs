@@ -494,6 +494,8 @@ struct SettingsApp {
     selected_application: State<usize>,
     application_detail_open: State<bool>,
     application_search: State<String>,
+    applications_with_grants: State<bool>,
+    application_filter_interaction: ButtonInteractionState,
     file_defaults: CatalogRead<FileDefaults>,
     page_scroll: ScrollState,
     sidebar_scroll: ScrollState,
@@ -1810,15 +1812,14 @@ impl SettingsApp {
             .get()
             .min(applications.len().saturating_sub(1));
         let query = self.application_search.get().trim().to_ascii_lowercase();
+        let with_grants = self.applications_with_grants.get();
         let mut rows = VStack::new()
             .alignment(StackAlignment::Stretch)
             .gap(StackGap::None);
         let mut visible = 0usize;
         for (index, application) in applications.iter().enumerate() {
-            if !query.is_empty()
-                && !application.name.to_ascii_lowercase().contains(&query)
-                && !application.bundle_id.to_ascii_lowercase().contains(&query)
-            {
+            let grant_count = application_grants(&grants_text, &application.executable).len();
+            if !matches_application_filter(&application.name, &application.bundle_id, &query, with_grants, grant_count) {
                 continue;
             }
             let selection = self.selected_application.clone();
@@ -1848,7 +1849,7 @@ impl SettingsApp {
                                 ))
                                 .child(labels.layout().flex_grow(1.0))
                                 .child(Self::secondary(locale.quantity(
-                                    application_grants(&grants_text, &application.executable).len(), ("grant", "grants"), "件の権限",
+                                    grant_count, ("grant", "grants"), "件の権限",
                                 )))
                                 .child(
                                     Icon::new(SymbolName::ChevronRight)
@@ -1869,7 +1870,12 @@ impl SettingsApp {
             visible += 1;
         }
         if visible == 0 {
-            rows = rows.child(Self::secondary(locale.text("No matching applications", "該当するアプリはありません")));
+            let message = if with_grants && query.is_empty() {
+                locale.text("No applications with grants", "権限が付与されたアプリはありません")
+            } else {
+                locale.text("No matching applications", "該当するアプリはありません")
+            };
+            rows = rows.child(Self::secondary(message));
         }
 
         let details: StackChild = if let Some(application) = applications.get(selected_index) {
@@ -1964,15 +1970,29 @@ impl SettingsApp {
                     .child(details),
             );
         }
+        let scroll = self.page_scroll.clone();
         Box::new(
             VStack::new()
                 .alignment(StackAlignment::Stretch)
                 .gap(StackGap::Large)
                 .child(
-                    TextField::new(self.application_search.binding())
-                        .placeholder(locale.text("Search Applications", "アプリを検索"))
-                        .leading_symbol(SymbolName::Search)
-                        .height(Theme::current().controls.height),
+                    VStack::new()
+                        .alignment(StackAlignment::Stretch)
+                        .gap(StackGap::ExtraSmall)
+                        .child(
+                            TextField::new(self.application_search.binding())
+                                .placeholder(locale.text("Search Applications", "アプリを検索"))
+                                .leading_symbol(SymbolName::Search)
+                                .height(Theme::current().controls.height),
+                        )
+                        .child(HStack::new().child(
+                            Chip::filter(
+                                locale.text("With grants only", "権限があるアプリのみ"),
+                                self.applications_with_grants.binding(),
+                            )
+                            .with_interaction(self.application_filter_interaction.clone())
+                            .on_click(move || scroll.reset()),
+                        )),
                 )
                 .child(Self::group(
                     locale.text("Installed Applications", "インストール済みのアプリ"),
@@ -2195,6 +2215,8 @@ impl SettingsApp {
             selected_application: State::new(0),
             application_detail_open: State::new(false),
             application_search: State::new(String::new()),
+            applications_with_grants: State::new(false),
+            application_filter_interaction: ButtonInteractionState::new(),
             file_defaults: CatalogRead::new(),
             page_scroll: ScrollState::new(),
             sidebar_scroll: ScrollState::new(),
@@ -2389,6 +2411,25 @@ fn valid_extension(extension: &str) -> bool {
         && extension
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn matches_application_filter(
+    name: &str, bundle_id: &str, query: &str, with_grants: bool, grant_count: usize,
+) -> bool {
+    (!with_grants || grant_count > 0)
+        && (query.is_empty()
+            || name.to_ascii_lowercase().contains(query)
+            || bundle_id.to_ascii_lowercase().contains(query))
+}
+
+#[cfg(test)]
+#[test]
+fn applications_filter_combines_search_and_grants() {
+    assert!(matches_application_filter("画面共有", "dev.mochios.share", "share", true, 1));
+    assert!(matches_application_filter("画面共有", "dev.mochios.share", "画面", true, 1));
+    assert!(!matches_application_filter("画面共有", "dev.mochios.share", "画面", true, 0));
+    assert!(!matches_application_filter("画面共有", "dev.mochios.share", "files", true, 1));
+    assert!(matches_application_filter("Files", "dev.mochios.files", "", false, 0));
 }
 
 fn application_grants(text: &str, executable: &str) -> Vec<String> {
@@ -2788,6 +2829,29 @@ mod layout_tests {
             text_bounds(&notifications, locale.text("Application Notifications", "アプリの通知"), 200.0);
             assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Switch
                 && node.label.as_deref() == Some(locale.text("Focus Mode", "集中モード")) && node.focusable));
+        }
+    }
+
+    #[test]
+    fn applications_page_exposes_the_filter_and_its_localized_empty_state() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Applications.index());
+            app.applications.result.set(Some(Ok(Vec::new())));
+            app.application_icons.result.set(Some(Ok(BTreeMap::new())));
+            let theme = Theme::MATERIAL_DARK;
+            let label = locale.text("With grants only", "権限があるアプリのみ");
+            for selected in [false, true] {
+                app.applications_with_grants.set(selected);
+                let (list, nodes) = paint(&app, 760.0, &theme);
+                assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Checkbox
+                    && node.label.as_deref() == Some(label)
+                    && node.checked == Some(selected)
+                    && node.focusable));
+                if selected {
+                    text_bounds(&list, locale.text("No applications with grants", "権限が付与されたアプリはありません"), 200.0);
+                }
+            }
         }
     }
 
