@@ -19,6 +19,7 @@ use mochios_user_database::UserRecord;
 use preferences::{DEFAULT_FONT_SIZE, Preferences};
 use security_status::SecurityStatus;
 use viewkit::{
+    components::TextFieldInteractionState,
     dispatch::UiSubscription,
     event::{EventContext, EventResult, ViewEvent},
     prelude::*,
@@ -439,6 +440,7 @@ struct SettingsApp {
     section: State<usize>,
     section_interactions: [ButtonInteractionState; Section::PRIMARY.len() + Section::SYSTEM.len()],
     search: State<String>,
+    search_interaction: TextFieldInteractionState,
     status: State<String>,
     status_action: ButtonInteractionState,
     users: State<Vec<UserRecord>>,
@@ -494,6 +496,7 @@ struct SettingsApp {
     selected_application: State<usize>,
     application_detail_open: State<bool>,
     application_search: State<String>,
+    application_search_interaction: TextFieldInteractionState,
     applications_with_grants: State<bool>,
     application_filter_interaction: ButtonInteractionState,
     file_defaults: CatalogRead<FileDefaults>,
@@ -653,7 +656,8 @@ impl SettingsApp {
                     .content(Text::styled(locale.text("Settings", "設定"), TextRole::TitleSmall)),
             )
             .child(
-                TextField::new(self.search.binding())
+                TextField::with_interaction(self.search_interaction.clone())
+                    .with_binding(self.search.binding())
                     .placeholder(locale.text("Search Settings", "設定を検索"))
                     .size(TextFieldSize::Small)
                     .leading_symbol(SymbolName::Search),
@@ -1980,7 +1984,8 @@ impl SettingsApp {
                         .alignment(StackAlignment::Stretch)
                         .gap(StackGap::ExtraSmall)
                         .child(
-                            TextField::new(self.application_search.binding())
+                            TextField::with_interaction(self.application_search_interaction.clone())
+                                .with_binding(self.application_search.binding())
                                 .placeholder(locale.text("Search Applications", "アプリを検索"))
                                 .leading_symbol(SymbolName::Search)
                                 .height(Theme::current().controls.height),
@@ -2160,6 +2165,7 @@ impl SettingsApp {
             section: State::new(Section::General.index()),
             section_interactions: std::array::from_fn(|_| ButtonInteractionState::new()),
             search: State::new(String::new()),
+            search_interaction: TextFieldInteractionState::new(),
             status: State::new(String::new()),
             status_action: ButtonInteractionState::new(),
             users: State::new(Vec::new()),
@@ -2215,6 +2221,7 @@ impl SettingsApp {
             selected_application: State::new(0),
             application_detail_open: State::new(false),
             application_search: State::new(String::new()),
+            application_search_interaction: TextFieldInteractionState::new(),
             applications_with_grants: State::new(false),
             application_filter_interaction: ButtonInteractionState::new(),
             file_defaults: CatalogRead::new(),
@@ -2851,6 +2858,87 @@ mod layout_tests {
                 if selected {
                     text_bounds(&list, locale.text("No applications with grants", "権限が付与されたアプリはありません"), 200.0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn application_search_retains_focus_and_tabs_to_grants_after_rebuild() {
+        use viewkit::{
+            event::EventDispatcher,
+            platform::{ButtonState, PlatformEvent, PointerButton},
+        };
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for locale in Locale::AVAILABLE {
+                let app = app_in(locale);
+                app.section.set(Section::Applications.index());
+                app.applications.result.set(Some(Ok(Vec::new())));
+                app.application_icons.result.set(Some(Ok(BTreeMap::new())));
+                app.applications_with_grants.set(true);
+
+                let label = locale.text("Search Applications", "アプリを検索");
+                let search_node = |nodes: Vec<AccessibilityNode>| {
+                    nodes.into_iter().find(|node| {
+                        node.role == AccessibilityRole::TextField && node.label.as_deref() == Some(label)
+                    }).expect("application search")
+                };
+                let bounds = Rect::new(0.0, 0.0, 1040.0, 460.0);
+                let collect_nodes = |view: &dyn View| {
+                    let mut nodes = Vec::new();
+                    let mut list = DisplayList::new();
+                    let mut text = TextMeasurer::new();
+                    view.paint(
+                        bounds,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                            .with_viewport_bounds(bounds)
+                            .with_accessibility_nodes(&mut nodes),
+                    );
+                    nodes
+                };
+                let mut dispatcher = EventDispatcher::new();
+                let mut text = TextMeasurer::new();
+                let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+                let view = Surface::app().content(app.settings_view());
+                dispatcher.dispatch(&view, bounds, &PlatformEvent::Focused(true), &mut events);
+                let nodes = collect_nodes(&view);
+                dispatcher.set_accessibility_nodes(&nodes);
+                let search = search_node(nodes);
+                for event in [
+                    PlatformEvent::PointerMoved {
+                        x: search.bounds.origin.x + 32.0,
+                        y: search.bounds.origin.y + search.bounds.size.height / 2.0,
+                    },
+                    PlatformEvent::PointerButton {
+                        button: PointerButton::Primary,
+                        state: ButtonState::Pressed,
+                    },
+                    PlatformEvent::PointerButton {
+                        button: PointerButton::Primary,
+                        state: ButtonState::Released,
+                    },
+                    PlatformEvent::TextInput { text: "settings".into() },
+                ] {
+                    dispatcher.dispatch(&view, bounds, &event, &mut events);
+                }
+                assert_eq!(app.application_search.get(), "settings");
+
+                let view = Surface::app().content(app.settings_view());
+                let nodes = collect_nodes(&view);
+                dispatcher.set_accessibility_nodes(&nodes);
+                let rebuilt = search_node(nodes);
+                assert_eq!(rebuilt.identity, search.identity, "search identity changed on rebuild");
+                assert!(rebuilt.focused);
+                assert_eq!(rebuilt.value.as_deref(), Some("settings"));
+
+                for event in [
+                    PlatformEvent::KeyPressed { key: Key::Tab, modifiers: Default::default() },
+                    PlatformEvent::KeyPressed { key: Key::Space, modifiers: Default::default() },
+                    PlatformEvent::KeyReleased { key: Key::Space, modifiers: Default::default() },
+                ] {
+                    dispatcher.dispatch(&view, bounds, &event, &mut events);
+                }
+                assert!(!app.applications_with_grants.get());
+                assert_eq!(app.application_search.get(), "settings");
             }
         }
     }
