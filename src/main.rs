@@ -658,6 +658,7 @@ impl SettingsApp {
             .child(
                 TextField::with_interaction(self.search_interaction.clone())
                     .with_binding(self.search.binding())
+                    .notify_binding_changes()
                     .placeholder(locale.text("Search Settings", "設定を検索"))
                     .size(TextFieldSize::Small)
                     .leading_symbol(SymbolName::Search),
@@ -1986,6 +1987,7 @@ impl SettingsApp {
                         .child(
                             TextField::with_interaction(self.application_search_interaction.clone())
                                 .with_binding(self.application_search.binding())
+                                .notify_binding_changes()
                                 .placeholder(locale.text("Search Applications", "アプリを検索"))
                                 .leading_symbol(SymbolName::Search)
                                 .height(Theme::current().controls.height),
