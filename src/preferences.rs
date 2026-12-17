@@ -10,7 +10,6 @@ static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) const DEFAULT_FONT_SIZE: f32 = 13.0;
 
-const DESIGNS: [DesignSystem; 2] = [DesignSystem::Material3Expressive, DesignSystem::Omochi];
 const SYMBOL_SETS: [Option<SymbolSet>; 3] = [
     None,
     Some(SymbolSet::MaterialSymbols),
@@ -32,7 +31,7 @@ pub(crate) struct Preferences {
     pub automatic_time: bool,
     pub appearance: usize,
     pub accent: usize,
-    pub design_system: usize,
+    pub design_system: DesignSystem,
     pub symbols: usize,
     pub reduced_motion: bool,
     pub prominent_window_controls: bool,
@@ -71,8 +70,8 @@ impl Default for Preferences {
             automatic_time: true,
             appearance: 2,
             accent: 6,
-            design_system: 0,
-            symbols: 0,
+            design_system: DesignSystem::default(),
+            symbols: 1,
             reduced_motion: false,
             prominent_window_controls: false,
             show_button_boundaries: false,
@@ -138,10 +137,7 @@ impl Preferences {
                 "appearance" => self.appearance = parse_usize(value, 2, 2),
                 "accent" => self.accent = parse_usize(value, 6, 6),
                 "design_system" => {
-                    self.design_system = DESIGNS
-                        .iter()
-                        .position(|design| design.config_value() == value.trim())
-                        .unwrap_or_default();
+                    self.design_system = DesignSystem::from_config_value(value).unwrap_or_default();
                 }
                 "symbols" => {
                     self.symbols = SYMBOL_SETS
@@ -285,10 +281,6 @@ impl Preferences {
     }
 
     fn appearance_config(&self) -> String {
-        let design_system = DESIGNS
-            .get(self.design_system)
-            .copied()
-            .unwrap_or_default();
         let symbols = SYMBOL_SETS.get(self.symbols).copied().flatten()
             .map_or("default", SymbolSet::config_value);
         format!(
@@ -298,7 +290,7 @@ impl Preferences {
             single_line(&self.wallpaper),
             self.ui_scale,
             self.font_size,
-            design_system.config_value(),
+            self.design_system.config_value(),
             symbols,
             self.reduced_motion,
             self.prominent_window_controls,
@@ -517,6 +509,22 @@ mod tests {
     }
 
     #[test]
+    fn new_profiles_default_to_omochi_but_existing_choices_round_trip() {
+        let mut settings = Preferences::default();
+        assert_eq!(settings.design_system, DesignSystem::Omochi);
+        assert!(settings.appearance_config().contains("design_system=omochi\nsymbols=material\n"));
+        settings.apply("design_system=unknown\n");
+        assert_eq!(settings.design_system, DesignSystem::Omochi);
+
+        for symbols in ["default", "material", "vk"] {
+            let saved = format!("design_system=material3-expressive\nsymbols={symbols}\n");
+            settings.apply(&saved);
+            assert_eq!(settings.design_system, DesignSystem::Material3Expressive);
+            assert!(settings.appearance_config().contains(&saved));
+        }
+    }
+
+    #[test]
     fn saving_theme_also_preserves_selected_providers() {
         let mut settings = Preferences::default();
         settings.apply("appearance=1\ndesign_system=omochi\nsymbols=material\nreduced_motion=true\nprominent_window_controls=true\nshow_button_boundaries=true\n");
@@ -526,7 +534,7 @@ mod tests {
         reloaded.apply(&settings.appearance_config());
 
         assert_eq!(reloaded.appearance, 0);
-        assert_eq!(reloaded.design_system, 1);
+        assert_eq!(reloaded.design_system, DesignSystem::Omochi);
         assert_eq!(reloaded.symbols, 1);
         assert!(reloaded.reduced_motion);
         assert!(reloaded.prominent_window_controls);

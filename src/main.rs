@@ -474,7 +474,7 @@ struct SettingsApp {
     timezone: State<String>,
     automatic_time: State<bool>,
     appearance: State<usize>,
-    design_system: State<usize>,
+    design_system: State<DesignSystem>,
     symbols: State<usize>,
     reduced_motion: State<bool>,
     prominent_window_controls: State<bool>,
@@ -1044,6 +1044,43 @@ impl SettingsApp {
         ])
     }
 
+    fn design_picker(&self) -> Picker {
+        const EXPRESSIVE: &str = "Material 3 Expressive";
+        let locale = self.locale();
+        let design = self.design_system.clone();
+        let omochi = design.clone();
+        let label = if design.get() == DesignSystem::Material3Expressive {
+            EXPRESSIVE
+        } else {
+            "omochi"
+        };
+        Picker::new(label)
+            .option("omochi", move || {
+                omochi.set_if_changed(DesignSystem::Omochi);
+            })
+            .option(EXPRESSIVE, move || {
+                if design.get() == DesignSystem::Material3Expressive {
+                    return;
+                }
+                // Only the confirmation callback may change the autosaved preference.
+                let selected = design.clone();
+                request_confirmation_window(
+                    locale.text(
+                        "Switch to Material 3 Expressive?",
+                        "Material 3 Expressive に切り替えますか？",
+                    ),
+                    locale.text(
+                        "This design is still in development. Some controls may not look or work as expected. You can switch back to omochi in Appearance.",
+                        "このデザインは開発中です。一部の表示や操作が不安定な場合があります。「外観」でいつでも omochi に戻せます。",
+                    ),
+                    locale.text("Switch", "切り替える"),
+                    locale.text("Cancel", "キャンセル"),
+                    move || selected.set(DesignSystem::Material3Expressive),
+                    || {},
+                );
+            })
+    }
+
     fn appearance_page(&self) -> Box<dyn View + 'static> {
         let locale = self.locale();
         let default = locale.text("Design default", "デザインの既定値");
@@ -1085,9 +1122,7 @@ impl SettingsApp {
                     Self::setting_row(
                         locale.text("Design System", "デザインシステム"),
                         locale.text("Choose the appearance of the desktop and ViewKit apps", "デスクトップと ViewKit アプリの外観を選択"),
-                        self.segments("design-system", self.design_system.binding())
-                            .item(0, "Material 3")
-                            .item(1, "Omochi")
+                        self.design_picker()
                             .frame(
                                 Theme::current().layout.form_control_width,
                                 Theme::current().controls.height,
@@ -2854,11 +2889,37 @@ mod layout_tests {
     }
 
     #[test]
+    fn design_picker_preserves_the_autosave_snapshot_until_confirmed() {
+        let app = app_in(Locale::Japanese);
+        let bounds = Rect::new(0.0, 0.0, 220.0, 32.0);
+        let choose = |label: &str| {
+            let picker = app.design_picker();
+            let theme = Theme::DEFAULT;
+            let mut text = TextMeasurer::new();
+            let mut cx = EventContext::new(&theme, &theme.typography, &mut text);
+            picker.handle_event(bounds, &ViewEvent::KeyboardFocusRequested { bounds: Some(bounds) }, &mut cx);
+            picker.handle_event(bounds, &ViewEvent::KeyPressed { key: Key::Enter, modifiers: Default::default() }, &mut cx);
+            let menu = cx.take_context_menu_request().expect("design choices");
+            let option = menu.items.iter().find(|item| item.label == label).unwrap();
+            picker.handle_event(bounds, &ViewEvent::ContextMenuResult {
+                request_id: menu.request_id,
+                command_id: Some(option.command_id),
+            }, &mut cx);
+        };
+        let before = app.current_preferences();
+        choose("Material 3 Expressive");
+        assert_eq!(app.current_preferences(), before);
+        app.design_system.set(DesignSystem::Material3Expressive);
+        choose("omochi");
+        assert_eq!(app.current_preferences(), before);
+    }
+
+    #[test]
     fn appearance_keeps_localized_theme_choices_and_accent_selection_at_desktop_widths() {
         for locale in Locale::AVAILABLE {
             let app = app_in(locale);
             app.section.set(Section::Appearance.index());
-            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for theme in [Theme::LIGHT, Theme::DARK, Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
                 for width in [640.0, 1040.0] {
                     let (list, nodes) = paint(&app, width, &theme);
                     let header = text_bounds(&list, locale.text("Appearance", "外観"), 200.0);
@@ -2869,6 +2930,10 @@ mod layout_tests {
                         .expect("system appearance choice");
                     assert_eq!(automatic.checked, Some(true));
                     assert!(automatic.bounds.origin.x + automatic.bounds.size.width <= width);
+                    for label in ["omochi", "Material Symbols"] {
+                        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::ComboBox
+                            && node.label.as_deref() == Some(label)));
+                    }
                     let default = locale.text("Design default", "デザインの既定値");
                     assert!(nodes.iter().any(|node| node.role == AccessibilityRole::ComboBox
                         && node.label.as_deref() == Some(default)));
