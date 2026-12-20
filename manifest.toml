@@ -12,6 +12,7 @@ architecture = "x86_64"
 abi = "mochios-1"
 
 [application]
+system_controls = ["input", "notifications", "battery", "network", "volume"]
 entry = "entry.elf"
 description = "System settings for mochiOS"
 icon = "appicon.png"
