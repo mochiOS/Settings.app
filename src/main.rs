@@ -479,6 +479,7 @@ struct SettingsApp {
     reduced_motion: State<bool>,
     prominent_window_controls: State<bool>,
     show_button_boundaries: State<bool>,
+    dock_always_visible: State<bool>,
     show_focus_feedback: State<bool>,
     accent: State<usize>,
     wallpaper: State<String>,
@@ -1083,6 +1084,7 @@ impl SettingsApp {
 
     fn appearance_page(&self) -> Box<dyn View + 'static> {
         let locale = self.locale();
+        let dock_label = locale.text("Always show Dock", "Dockを常に表示");
         let default = locale.text("Design default", "デザインの既定値");
         let symbols = [default, "Material Symbols", "VK Symbols"];
         let accents = [
@@ -1151,6 +1153,14 @@ impl SettingsApp {
             Self::group(
                 locale.text("Desktop", "デスクトップ"),
                 vec![Self::setting_row(
+                    dock_label,
+                    locale.text(
+                        "When off, the Dock hides behind overlapping windows. Move the pointer to the bottom edge to reveal it.",
+                        "オフにするとウインドウと重なったときに隠れます。画面下端にポインタを移動すると再表示します。",
+                    ),
+                    self.switch("dock-always-visible", self.dock_always_visible.binding())
+                        .accessibility_label(dock_label),
+                ), Self::setting_row(
                     locale.text("Wallpaper", "壁紙"),
                     locale.text("Desktop background image", "デスクトップの背景画像"),
                     Self::field(self.wallpaper.clone(), locale.text("Wallpaper path", "壁紙のファイルパス")),
@@ -2157,6 +2167,7 @@ impl SettingsApp {
             reduced_motion: self.reduced_motion.get(),
             prominent_window_controls: self.prominent_window_controls.get(),
             show_button_boundaries: self.show_button_boundaries.get(),
+            dock_always_visible: self.dock_always_visible.get(),
             show_focus_feedback: self.show_focus_feedback.get(),
             accent: self.accent.get(),
             wallpaper: self.wallpaper.get(),
@@ -2241,6 +2252,7 @@ impl SettingsApp {
             reduced_motion: State::new(preferences.reduced_motion),
             prominent_window_controls: State::new(preferences.prominent_window_controls),
             show_button_boundaries: State::new(preferences.show_button_boundaries),
+            dock_always_visible: State::new(preferences.dock_always_visible),
             show_focus_feedback: State::new(preferences.show_focus_feedback),
             accent: State::new(preferences.accent),
             wallpaper: State::new(preferences.wallpaper),
