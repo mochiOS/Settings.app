@@ -1262,8 +1262,8 @@ impl SettingsApp {
                             locale.text("Resize text and controls together.", "文字と操作部品をまとめて拡大・縮小します。"),
                         ),
                         self.slider("ui_scale", self.ui_scale.binding())
-                            .range(0.75..=2.0)
-                            .step(0.05)
+                            .range(viewkit::appearance::UI_SCALE_RANGE)
+                            .step(viewkit::appearance::UI_SCALE_STEP)
                             .accessibility_label(interface_scale)
                             .frame(slider_width, slider_height),
                     ),
@@ -1272,8 +1272,8 @@ impl SettingsApp {
                         format!("{:.0} px · {}", self.font_size.get(),
                             locale.text("Resize text in ViewKit apps.", "ViewKit アプリの文字サイズを変更します。")),
                         self.slider("font_size", self.font_size.binding())
-                            .range(10.0..=24.0)
-                            .step(1.0)
+                            .range(viewkit::appearance::FONT_SIZE_RANGE)
+                            .step(viewkit::appearance::FONT_SIZE_STEP)
                             .accessibility_label(text_size)
                             .frame(slider_width, slider_height),
                     ),
@@ -2359,7 +2359,7 @@ impl App for SettingsApp {
 
     fn window(&self) -> WindowOptions {
         WindowOptions::new(self.locale().text("Settings", "設定"))
-            .size(1040.0, 700.0)
+            .size_profile(viewkit::app::WindowProfile::Workspace)
             .resizable(true)
     }
 

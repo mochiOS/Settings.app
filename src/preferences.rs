@@ -8,7 +8,9 @@ use viewkit::prelude::{DesignSystem, SymbolSet};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) const DEFAULT_FONT_SIZE: f32 = viewkit::prelude::Theme::DEFAULT.controls.font_size;
+use viewkit::appearance::{AccessibilityPreset, FONT_SIZE_RANGE, UI_SCALE_RANGE};
+
+pub(crate) const DEFAULT_FONT_SIZE: f32 = AccessibilityPreset::STANDARD.font_size;
 
 const SYMBOL_SETS: [Option<SymbolSet>; 3] = [
     None,
@@ -83,7 +85,7 @@ impl Default for Preferences {
             dock_always_visible: true,
             show_focus_feedback: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
-            ui_scale: 1.0,
+            ui_scale: AccessibilityPreset::STANDARD.ui_scale,
             font_size: DEFAULT_FONT_SIZE,
             keyboard_layout: 1,
             repeat_delay: 0.5,
@@ -163,8 +165,8 @@ impl Preferences {
                 "dock_always_visible" => self.dock_always_visible = value.trim() != "false",
                 "show_focus_feedback" => self.show_focus_feedback = parse_bool(value, false),
                 "wallpaper" => self.wallpaper = clean(value),
-                "ui_scale" => self.ui_scale = parse_f32(value, 1.0, 0.75, 2.0),
-                "font_size" => self.font_size = parse_f32(value, 13.0, 10.0, 24.0),
+                "ui_scale" => self.ui_scale = parse_f32(value, AccessibilityPreset::STANDARD.ui_scale, *UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end()),
+                "font_size" => self.font_size = parse_f32(value, DEFAULT_FONT_SIZE, *FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end()),
                 "keyboard_layout" => self.keyboard_layout = parse_usize(value, 1, 2),
                 "repeat_delay" => self.repeat_delay = parse_f32(value, 0.5, 0.2, 1.5),
                 "repeat_rate" => self.repeat_rate = parse_f32(value, 30.0, 5.0, 60.0),
