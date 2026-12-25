@@ -1183,7 +1183,10 @@ impl SettingsApp {
         let text_size = locale.text("Text Size", "文字サイズ");
         let reduce_motion = locale.text("Reduce Motion", "アニメーションを減らす");
         let show_focus_feedback = locale.text("Show Keyboard Focus Information", "キーボードフォーカスの情報を表示");
-        let preset = |index: usize, title: &'static str, size: f32, scale: f32| {
+        use viewkit::appearance::AccessibilityPreset;
+        let preset = |index: usize, title: &'static str, values: AccessibilityPreset| {
+            let size = values.font_size;
+            let scale = values.ui_scale;
             let prominent = self.prominent_window_controls.clone();
             let boundaries = self.show_button_boundaries.clone();
             let focus = self.show_focus_feedback.clone();
@@ -1192,8 +1195,8 @@ impl SettingsApp {
             let motion = self.reduced_motion.clone();
             let ui = self.ui_scale.clone();
             let font = self.font_size.clone();
-            let enhanced = index != 0;
-            let touch = index == 2;
+            let enhanced = values.emphasize_controls;
+            let touch = values.simplify_interaction;
             let active = [prominent.get(), boundaries.get(), focus.get(), contrast.get()]
                 .iter().all(|value| *value == enhanced)
                 && targets.get() == touch && motion.get() == touch
@@ -1217,9 +1220,9 @@ impl SettingsApp {
         Self::page(vec![
             Self::group(locale.text("Presets", "プリセット"), vec![
                 HStack::new().gap(StackGap::Small)
-                    .child(preset(0, locale.text("Standard", "標準"), DEFAULT_FONT_SIZE, 1.0))
-                    .child(preset(1, locale.text("Visibility", "見やすさ"), 15.0, 1.0))
-                    .child(preset(2, locale.text("Interaction", "操作しやすさ"), 16.0, 1.1))
+                    .child(preset(0, locale.text("Standard", "標準"), AccessibilityPreset::STANDARD))
+                    .child(preset(1, locale.text("Visibility", "見やすさ"), AccessibilityPreset::VISIBILITY))
+                    .child(preset(2, locale.text("Interaction", "操作しやすさ"), AccessibilityPreset::INTERACTION))
                     .into_stack_child().flex_shrink(0.0),
             ]),
             Self::group(
