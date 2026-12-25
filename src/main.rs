@@ -35,7 +35,7 @@ fn navigation_preferred_width(theme: &Theme, font_size: f32) -> f32 {
     let fixed = Scroll::vertical_scrollbar_space(theme.scrollbar) + 3.0 * theme.spacing.medium
         + 2.0 * theme.list.row_padding + theme.layout.list_leading_size;
     let text_extra = (font_size / DEFAULT_FONT_SIZE - 1.0).max(0.0);
-    base + (base - fixed).max(0.0) * text_extra
+    (base + (base - fixed).max(0.0) * text_extra).max(fixed + 10.0 * font_size)
 }
 
 struct AutosaveState {
@@ -479,6 +479,9 @@ struct SettingsApp {
     reduced_motion: State<bool>,
     prominent_window_controls: State<bool>,
     show_button_boundaries: State<bool>,
+    large_targets: State<bool>,
+    high_contrast: State<bool>,
+    preset_buttons: [ButtonInteractionState; 3],
     dock_always_visible: State<bool>,
     show_focus_feedback: State<bool>,
     accent: State<usize>,
@@ -1180,7 +1183,45 @@ impl SettingsApp {
         let text_size = locale.text("Text Size", "文字サイズ");
         let reduce_motion = locale.text("Reduce Motion", "アニメーションを減らす");
         let show_focus_feedback = locale.text("Show Keyboard Focus Information", "キーボードフォーカスの情報を表示");
+        let preset = |index: usize, title: &'static str, size: f32, scale: f32| {
+            let prominent = self.prominent_window_controls.clone();
+            let boundaries = self.show_button_boundaries.clone();
+            let focus = self.show_focus_feedback.clone();
+            let contrast = self.high_contrast.clone();
+            let targets = self.large_targets.clone();
+            let motion = self.reduced_motion.clone();
+            let ui = self.ui_scale.clone();
+            let font = self.font_size.clone();
+            let enhanced = index != 0;
+            let touch = index == 2;
+            let active = [prominent.get(), boundaries.get(), focus.get(), contrast.get()]
+                .iter().all(|value| *value == enhanced)
+                && targets.get() == touch && motion.get() == touch
+                && ui.get() == scale && font.get() == size;
+            Button::with_interaction_and_label(self.preset_buttons[index].clone(), title)
+                .style(if active { ButtonStyle::Primary } else { ButtonStyle::Standard })
+                .accessibility_selected(active)
+                .on_click(move || {
+                    prominent.set(enhanced);
+                    boundaries.set(enhanced);
+                    focus.set(enhanced);
+                    contrast.set(enhanced);
+                    targets.set(touch);
+                    motion.set(touch);
+                    ui.set(scale);
+                    font.set(size);
+                })
+        };
+        let contrast = locale.text("Increase Contrast", "コントラストを上げる");
+        let targets = locale.text("Larger Targets", "操作領域を広げる");
         Self::page(vec![
+            Self::group(locale.text("Presets", "プリセット"), vec![
+                HStack::new().gap(StackGap::Small)
+                    .child(preset(0, locale.text("Standard", "標準"), DEFAULT_FONT_SIZE, 1.0))
+                    .child(preset(1, locale.text("Visibility", "見やすさ"), 15.0, 1.0))
+                    .child(preset(2, locale.text("Interaction", "操作しやすさ"), 16.0, 1.1))
+                    .into_stack_child().flex_shrink(0.0),
+            ]),
             Self::group(
                 locale.text("Buttons", "ボタン"),
                 vec![
@@ -1204,6 +1245,12 @@ impl SettingsApp {
             Self::group(
                 locale.text("Display", "画面表示"),
                 vec![
+                    Self::setting_row(contrast,
+                        locale.text("Emphasize text and outlines.", "文字と境界線を強調します。"),
+                        self.switch("high-contrast", self.high_contrast.binding()).accessibility_label(contrast)),
+                    Self::setting_row(targets,
+                        locale.text("Use larger controls for touch.", "タッチしやすい大きさにします。"),
+                        self.switch("large-targets", self.large_targets.binding()).accessibility_label(targets)),
                     Self::setting_row(
                         interface_scale,
                         format!(
@@ -2167,6 +2214,8 @@ impl SettingsApp {
             reduced_motion: self.reduced_motion.get(),
             prominent_window_controls: self.prominent_window_controls.get(),
             show_button_boundaries: self.show_button_boundaries.get(),
+            large_targets: self.large_targets.get(),
+            high_contrast: self.high_contrast.get(),
             dock_always_visible: self.dock_always_visible.get(),
             show_focus_feedback: self.show_focus_feedback.get(),
             accent: self.accent.get(),
@@ -2252,6 +2301,9 @@ impl SettingsApp {
             reduced_motion: State::new(preferences.reduced_motion),
             prominent_window_controls: State::new(preferences.prominent_window_controls),
             show_button_boundaries: State::new(preferences.show_button_boundaries),
+            large_targets: State::new(preferences.large_targets),
+            high_contrast: State::new(preferences.high_contrast),
+            preset_buttons: Default::default(),
             dock_always_visible: State::new(preferences.dock_always_visible),
             show_focus_feedback: State::new(preferences.show_focus_feedback),
             accent: State::new(preferences.accent),
@@ -2823,7 +2875,7 @@ mod layout_tests {
     #[test]
     fn accessibility_text_size_widens_navigation_at_desktop_widths() {
         for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
-            assert_eq!(navigation_preferred_width(&theme, DEFAULT_FONT_SIZE), theme.layout.navigation_sidebar_width);
+            assert!(navigation_preferred_width(&theme, DEFAULT_FONT_SIZE) >= theme.layout.navigation_sidebar_width);
             for locale in Locale::AVAILABLE {
                 let app = app_in(locale);
                 app.section.set(Section::Accessibility.index());

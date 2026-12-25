@@ -36,6 +36,8 @@ pub(crate) struct Preferences {
     pub reduced_motion: bool,
     pub prominent_window_controls: bool,
     pub show_button_boundaries: bool,
+    pub large_targets: bool,
+    pub high_contrast: bool,
     pub dock_always_visible: bool,
     pub show_focus_feedback: bool,
     pub wallpaper: String,
@@ -76,6 +78,8 @@ impl Default for Preferences {
             reduced_motion: false,
             prominent_window_controls: false,
             show_button_boundaries: false,
+            large_targets: false,
+            high_contrast: false,
             dock_always_visible: true,
             show_focus_feedback: false,
             wallpaper: String::from("/system/libraries/wallpapers/default.png"),
@@ -151,6 +155,8 @@ impl Preferences {
                 "prominent_window_controls" => {
                     self.prominent_window_controls = parse_bool(value, false);
                 }
+                "high_contrast" => self.high_contrast = parse_bool(value, false),
+                "large_targets" => self.large_targets = parse_bool(value, false),
                 "show_button_boundaries" => {
                     self.show_button_boundaries = parse_bool(value, false);
                 }
@@ -208,6 +214,8 @@ impl Preferences {
             || self.reduced_motion != previous.reduced_motion
             || self.prominent_window_controls != previous.prominent_window_controls
             || self.show_button_boundaries != previous.show_button_boundaries
+            || self.large_targets != previous.large_targets
+            || self.high_contrast != previous.high_contrast
             || self.dock_always_visible != previous.dock_always_visible
             || self.show_focus_feedback != previous.show_focus_feedback
             || self.wallpaper != previous.wallpaper
@@ -288,7 +296,7 @@ impl Preferences {
         let symbols = SYMBOL_SETS.get(self.symbols).copied().flatten()
             .map_or("default", SymbolSet::config_value);
         format!(
-            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\nshow_button_boundaries={}\ndock_always_visible={}\nshow_focus_feedback={}\n",
+            "appearance={}\naccent={}\nwallpaper={}\nui_scale={}\nfont_size={}\ndesign_system={}\nsymbols={}\nreduced_motion={}\nprominent_window_controls={}\nshow_button_boundaries={}\nlarge_targets={}\nhigh_contrast={}\ndock_always_visible={}\nshow_focus_feedback={}\n",
             self.appearance,
             self.accent,
             single_line(&self.wallpaper),
@@ -299,6 +307,8 @@ impl Preferences {
             self.reduced_motion,
             self.prominent_window_controls,
             self.show_button_boundaries,
+            self.large_targets,
+            self.high_contrast,
             self.dock_always_visible,
             self.show_focus_feedback,
         )
@@ -572,5 +582,18 @@ mod focus_feedback_tests {
         assert!(reloaded.show_focus_feedback);
         reloaded.apply("show_focus_feedback=unavailable");
         assert!(!reloaded.show_focus_feedback);
+    }
+
+    #[test]
+    fn contrast_and_target_size_round_trip_independently() {
+        for high_contrast in [false, true] {
+            for large_targets in [false, true] {
+                let prefs = Preferences { high_contrast, large_targets, ..Preferences::default() };
+                let mut restored = Preferences::default();
+                restored.apply(&prefs.appearance_config());
+                assert_eq!(restored.high_contrast, high_contrast);
+                assert_eq!(restored.large_targets, large_targets);
+            }
+        }
     }
 }
