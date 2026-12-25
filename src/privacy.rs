@@ -1,5 +1,6 @@
 //! Device-wide data sharing preferences. Protected writes use the existing
 //! administrator-operation broker; this app never replaces the system record.
+use viewkit::theme::component_metrics::navigation as ui_size;
 use super::*;
 use mochios_device_consent::{ConsentRecord, ConsentStore, DataCategory, documents::Documents};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -142,7 +143,7 @@ impl Controller {
                     locale.text("Terms of Use", "利用規約"), documents.text("terms.txt"),
                     locale.text("Privacy Policy", "プライバシーポリシー"), documents.text("privacy.txt"),
                     locale.text("Open Source Licenses", "オープンソースライセンス"), licenses);
-                body = body.child(Scroll::vertical(Text::body(text)).height(Theme::current().typography.body.line_height * 9.0));
+                body = body.child(Scroll::vertical(Text::body(text)).height(Theme::current().typography.body.line_height * ui_size::VISIBLE_LINES));
                 let label = locale.text("Confirm Legal Documents", "規約とライセンスを確認");
                 let confirm = Switch::with_interaction(self.0.legal_confirmed.binding(), self.0.legal_interaction.clone())
                     .accessibility_label(label).enabled(!model.busy);

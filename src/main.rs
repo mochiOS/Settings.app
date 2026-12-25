@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::navigation as ui_size;
 mod accounts;
 mod diagnostics;
 mod locale;
@@ -35,7 +36,7 @@ fn navigation_preferred_width(theme: &Theme, font_size: f32) -> f32 {
     let fixed = Scroll::vertical_scrollbar_space(theme.scrollbar) + 3.0 * theme.spacing.medium
         + 2.0 * theme.list.row_padding + theme.layout.list_leading_size;
     let text_extra = (font_size / DEFAULT_FONT_SIZE - 1.0).max(0.0);
-    (base + (base - fixed).max(0.0) * text_extra).max(fixed + 10.0 * font_size)
+    (base + (base - fixed).max(0.0) * text_extra).max(fixed + ui_size::LABEL_COLUMNS * font_size)
 }
 
 struct AutosaveState {
