@@ -8,7 +8,7 @@ use viewkit::prelude::{DesignSystem, SymbolSet};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) const DEFAULT_FONT_SIZE: f32 = 13.0;
+pub(crate) const DEFAULT_FONT_SIZE: f32 = viewkit::prelude::Theme::DEFAULT.controls.font_size;
 
 const SYMBOL_SETS: [Option<SymbolSet>; 3] = [
     None,

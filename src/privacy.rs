@@ -142,7 +142,7 @@ impl Controller {
                     locale.text("Terms of Use", "利用規約"), documents.text("terms.txt"),
                     locale.text("Privacy Policy", "プライバシーポリシー"), documents.text("privacy.txt"),
                     locale.text("Open Source Licenses", "オープンソースライセンス"), licenses);
-                body = body.child(Scroll::vertical(Text::body(text)).height(180.0));
+                body = body.child(Scroll::vertical(Text::body(text)).height(Theme::current().typography.body.line_height * 9.0));
                 let label = locale.text("Confirm Legal Documents", "規約とライセンスを確認");
                 let confirm = Switch::with_interaction(self.0.legal_confirmed.binding(), self.0.legal_interaction.clone())
                     .accessibility_label(label).enabled(!model.busy);
