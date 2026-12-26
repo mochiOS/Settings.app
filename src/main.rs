@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use viewkit::theme::component_metrics::navigation as ui_size;
 mod accounts;
 mod diagnostics;
@@ -2259,7 +2260,7 @@ impl Drop for SettingsApp {
         let persisted = self.autosave.borrow().persisted.clone();
         if snapshot != persisted {
             if let Err(error) = snapshot.save_changed(&persisted) {
-                eprintln!("Unable to save settings on close: {error}");
+                let _ = writeln!(std::io::stderr(), "Unable to save settings on close: {error}");
             }
         }
     }
