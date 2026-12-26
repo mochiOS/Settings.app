@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use appcore::localization::{TimeZone, civil_date};
 use appcore::document::{AssociationRoles, DocumentIconFormat, DocumentIconResolver};
 use locale::Locale;
 use mochi_user_platform::mboot_wifi as wifi;
@@ -1033,7 +1034,7 @@ impl SettingsApp {
                                 Theme::current().controls.height,
                             ),
                     ),
-                    Self::value_row(locale.text("Date & Time", "日付と時刻"), locale.text("Current value", "現在の表示"), current_datetime(locale)),
+                    Self::value_row(locale.text("Date & Time", "日付と時刻"), locale.text("Current value", "現在の表示"), current_datetime(locale, &self.timezone.get())),
                 ],
             ),
             Self::group(
@@ -2607,41 +2608,17 @@ fn revoke_application_grants(executable: &str) -> std::io::Result<usize> {
     Ok(removed)
 }
 
-fn current_datetime(locale: Locale) -> String {
+
+fn current_datetime(locale: Locale, timezone: &str) -> String {
     let unavailable = locale.text("Unavailable", "取得できません");
     let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return unavailable.into();
     };
-    let Ok(seconds) = i64::try_from(elapsed.as_secs()) else {
+    let Some(local) = TimeZone::from_preference(timezone).at(elapsed.as_secs()) else {
         return unavailable.into();
     };
-    let days = seconds.div_euclid(86_400);
-    let seconds_in_day = seconds.rem_euclid(86_400);
-    let Some((year, month, day)) = civil_date(days) else {
-        return unavailable.into();
-    };
-    let hour = seconds_in_day / 3_600;
-    let minute = (seconds_in_day % 3_600) / 60;
-    format!("{} {hour:02}:{minute:02} UTC", locale.date(year, month, day))
-}
-
-fn civil_date(days: i64) -> Option<(i64, i64, i64)> {
-    let shifted = days.checked_add(719_468)?;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_phase = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_phase + 2) / 5 + 1;
-    let month = month_phase + if month_phase < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    Some((year, month, day))
+    let date = locale.date(local.year, local.month, local.day);
+    format!("{date} {:02}:{:02} {}", local.hour, local.minute, local.abbreviation)
 }
 
 fn network_service_available() -> bool {
