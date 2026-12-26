@@ -110,6 +110,12 @@ impl Controller {
         }
     }
     pub fn view(&self, locale: Locale) -> Box<dyn View> {
+        if !mochios_device_consent::REPORTING_ENABLED {
+            return Box::new(Text::body(locale.text(
+                "Usage statistics and automatic diagnostic reports are off. Local reports stay on this device.",
+                "利用統計と診断情報の自動送信は停止中です。ローカルのレポートはこの端末に保存されます。",
+            )));
+        }
         let model = self.0.model.get();
         let mut body = VStack::new()
             .alignment(StackAlignment::Stretch)

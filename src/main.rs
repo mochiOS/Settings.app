@@ -1881,7 +1881,7 @@ impl SettingsApp {
                     .chain([
                         Self::value_row(
                             locale.text("Crash Upload", "クラッシュレポートの送信"),
-                            locale.text("Individual confirmation and transport are not connected", "送信の確認と転送は未接続です"),
+                            locale.text("Automatic reporting is disabled", "自動送信は停止中です"),
                             locale.text("Not sending", "送信していません"),
                         ),
                         Self::setting_row(
@@ -3206,7 +3206,10 @@ mod layout_tests {
 
             let mut list = DisplayList::new();
             app.privacy.view(locale).paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text));
-            text_bounds(&list, locale.text("Save Choices…", "選択内容を保存…"), 0.0);
+            text_bounds(&list, locale.text(
+                "Usage statistics and automatic diagnostic reports are off. Local reports stay on this device.",
+                "利用統計と診断情報の自動送信は停止中です。ローカルのレポートはこの端末に保存されます。",
+            ), 0.0);
         }
     }
 

@@ -103,7 +103,7 @@ impl Default for Preferences {
             auto_login: false,
             auto_login_user: String::new(),
             unsigned_policy: 0,
-            diagnostics_enabled: true,
+            diagnostics_enabled: mochios_device_consent::REPORTING_ENABLED,
             diagnostics_consent: false,
         }
     }
@@ -183,8 +183,8 @@ impl Preferences {
                 "auto_login" => self.auto_login = parse_bool(value, false),
                 "auto_login_user" => self.auto_login_user = clean(value),
                 "unsigned_policy" => self.unsigned_policy = parse_usize(value, 0, 1),
-                "diagnostics_enabled" => self.diagnostics_enabled = parse_bool(value, true),
-                "diagnostics_consent" => self.diagnostics_consent = parse_bool(value, false),
+                "diagnostics_enabled" => self.diagnostics_enabled = mochios_device_consent::REPORTING_ENABLED && parse_bool(value, true),
+                "diagnostics_consent" => self.diagnostics_consent = mochios_device_consent::REPORTING_ENABLED && parse_bool(value, false),
                 _ => {}
             }
         }
@@ -456,7 +456,10 @@ mod tests {
     #[test]
     fn diagnostics_is_offline_until_explicit_consent() {
         let defaults = Preferences::default();
-        assert!(defaults.diagnostics_enabled);
+        assert!(!defaults.diagnostics_enabled);
+        let mut legacy = Preferences::default();
+        legacy.apply("diagnostics_enabled=true\ndiagnostics_consent=true\n");
+        assert!(!legacy.diagnostics_enabled && !legacy.diagnostics_consent);
         assert!(!defaults.diagnostics_consent);
     }
 
