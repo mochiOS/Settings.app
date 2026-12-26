@@ -1,12 +1,17 @@
 use std::io;
-use zeroize::Zeroizing;
 
-use mochios_user_database::{FIRST_REGULAR_UID, UserDatabase, UserRecord};
+use mochios_user_database::{UserDatabase, UserRecord};
+use mochios_user_protocol::{RemoveUser, SetPassword};
 
+#[cfg(target_os = "mochios")]
+use mochios_user_database::FIRST_REGULAR_UID;
+#[cfg(target_os = "mochios")]
 use mochios_user_protocol::{
-    AddUser, MAX_CHUNK_LEN, MAX_MESSAGE_LEN, RemoveUser, SetPassword, SnapshotChunk,
-    SnapshotChunkRequest, SnapshotInfo, SnapshotRequest, Status,
+    AddUser, MAX_CHUNK_LEN, MAX_MESSAGE_LEN, SnapshotChunk, SnapshotChunkRequest, SnapshotInfo,
+    SnapshotRequest, Status,
 };
+#[cfg(target_os = "mochios")]
+use zeroize::Zeroizing;
 
 /// Availability of the common protected authentication path, not a claim that
 /// this process or its user is already an administrator.
@@ -256,10 +261,12 @@ fn status_error(status: Status) -> io::Error {
     io::Error::from_raw_os_error(status.status.checked_neg().unwrap_or(libc::EIO))
 }
 
+#[cfg(target_os = "mochios")]
 fn protocol_encode(error: mochios_user_protocol::EncodeError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{error:?}"))
 }
 
+#[cfg(target_os = "mochios")]
 fn protocol_decode(error: mochios_user_protocol::DecodeError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}"))
 }

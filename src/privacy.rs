@@ -2,7 +2,9 @@
 //! administrator-operation broker; this app never replaces the system record.
 use viewkit::theme::component_metrics::navigation as ui_size;
 use super::*;
-use mochios_device_consent::{ConsentRecord, ConsentStore, DataCategory, documents::Documents};
+#[cfg(target_os = "mochios")]
+use mochios_device_consent::ConsentStore;
+use mochios_device_consent::{ConsentRecord, DataCategory, documents::Documents};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 #[derive(Clone)]
