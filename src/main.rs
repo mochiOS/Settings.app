@@ -21,7 +21,7 @@ use mochios_user_database::UserRecord;
 use preferences::{DEFAULT_FONT_SIZE, Preferences};
 use security_status::SecurityStatus;
 use viewkit::{
-    components::TextFieldInteractionState,
+    components::{TextFieldInteractionState, TextTone},
     dispatch::UiSubscription,
     event::{EventContext, EventResult, ViewEvent},
     prelude::*,
@@ -1034,7 +1034,11 @@ impl SettingsApp {
                                 Theme::current().controls.height,
                             ),
                     ),
-                    Self::value_row(locale.text("Date & Time", "日付と時刻"), locale.text("Current value", "現在の表示"), current_datetime(locale, &self.timezone.get())),
+                    Self::setting_row(
+                        locale.text("Date & Time", "日付と時刻"),
+                        locale.text("Current value", "現在の表示"),
+                        ClockValue { locale, zone: TimeZone::from_preference(&self.timezone.get()) },
+                    ),
                 ],
             ),
             Self::group(
@@ -2609,16 +2613,47 @@ fn revoke_application_grants(executable: &str) -> std::io::Result<usize> {
 }
 
 
-fn current_datetime(locale: Locale, timezone: &str) -> String {
-    let unavailable = locale.text("Unavailable", "取得できません");
-    let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return unavailable.into();
-    };
-    let Some(local) = TimeZone::from_preference(timezone).at(elapsed.as_secs()) else {
-        return unavailable.into();
-    };
-    let date = locale.date(local.year, local.month, local.day);
-    format!("{date} {:02}:{:02} {}", local.hour, local.minute, local.abbreviation)
+struct ClockValue {
+    locale: Locale,
+    zone: TimeZone,
+}
+
+impl ClockValue {
+    fn label(&self, elapsed: Duration) -> String {
+        let Some(local) = self.zone.at(elapsed.as_secs()) else {
+            return self.locale.text("Unavailable", "取得できません").into();
+        };
+        let date = self.locale.date(local.year, local.month, local.day);
+        format!("{date} {:02}:{:02} {}", local.hour, local.minute, local.abbreviation)
+    }
+
+    fn until_next_minute(elapsed: Duration) -> Duration {
+        Duration::from_secs(60 - elapsed.as_secs() % 60)
+            - Duration::from_nanos(u64::from(elapsed.subsec_nanos()))
+    }
+
+    fn reading(&self) -> (Text, Duration) {
+        let (label, delay) = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(elapsed) => (self.label(elapsed), Self::until_next_minute(elapsed)),
+            Err(_) => (self.locale.text("Unavailable", "取得できません").into(), Duration::from_secs(60)),
+        };
+        let text = Text::styled(label, TextRole::Label)
+            .alignment(TextAlignment::End)
+            .tone(TextTone::Secondary);
+        (text, delay)
+    }
+}
+
+impl View for ClockValue {
+    fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
+        self.reading().0.measure(constraints, context)
+    }
+
+    fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+        let (text, delay) = self.reading();
+        context.request_redraw_in_at(bounds, Instant::now() + delay);
+        text.paint(bounds, context);
+    }
 }
 
 fn network_service_available() -> bool {
@@ -2713,6 +2748,17 @@ mod layout_tests {
         draw_command::{DisplayList, DrawCommand},
         typography::TextMeasurer,
     };
+
+    #[test]
+    fn clock_refreshes_on_the_minute_without_an_input_event() {
+        let before = Duration::from_millis(1_704_034_799_750);
+        assert_eq!(ClockValue::until_next_minute(before), Duration::from_millis(250));
+        let after = before + ClockValue::until_next_minute(before);
+        assert_eq!(ClockValue::until_next_minute(after), Duration::from_secs(60));
+        let clock = ClockValue { locale: Locale::Japanese, zone: TimeZone::Tokyo };
+        assert!(clock.label(before).ends_with("23:59 JST"));
+        assert!(clock.label(after).ends_with("00:00 JST"));
+    }
 
     fn app_in(locale: Locale) -> SettingsApp {
         SettingsApp::from_preferences(Preferences {
