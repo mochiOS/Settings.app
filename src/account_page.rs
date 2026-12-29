@@ -294,7 +294,7 @@ impl SettingsApp {
                 .get(|| accounts::current().map(|me| title(&me).to_owned()).map_err(|_| ()))?
                 .ok()?
         };
-        Some(avatar(&name).size(AvatarSize::Small))
+        Some(avatar(&name).photo(self.photo.image()).size(AvatarSize::Small))
     }
 
     fn profile(&self, u: &UserRecord) -> StackChild {
@@ -315,7 +315,7 @@ impl SettingsApp {
         let row = HStack::new()
             .alignment(StackAlignment::Center)
             .gap(StackGap::Medium)
-            .child(avatar(name))
+            .child(avatar(name).photo(if own { self.photo.image() } else { None }))
             .child(labels.layout().flex_grow(1.0));
         Padding::symmetric(Theme::current().spacing.large, 0.0)
             .content(row)
@@ -488,6 +488,7 @@ impl SettingsApp {
         };
         let mut sections = vec![
             self.profile(me),
+            self.photo.controls(l, self.account.read_only.get()),
             Self::group(
                 l.text("Sign-in", "ログイン"),
                 vec![

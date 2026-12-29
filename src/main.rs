@@ -2,6 +2,7 @@ use std::io::Write as _;
 use viewkit::theme::component_metrics::navigation as ui_size;
 mod accounts;
 mod account_page;
+mod photo;
 mod diagnostics;
 mod locale;
 mod preferences;
@@ -428,6 +429,7 @@ struct SettingsApp {
     status_action: ButtonInteractionState,
     account: account_page::AccountPage,
     signed_in_name: CatalogRead<String>,
+    photo: photo::ProfilePhoto,
     auto_login: State<bool>,
     auto_login_user: State<String>,
     device_name: State<String>,
@@ -2025,6 +2027,7 @@ impl SettingsApp {
             status_action: ButtonInteractionState::new(),
             account: account_page::AccountPage::new(),
             signed_in_name: CatalogRead::new(),
+            photo: photo::ProfilePhoto::new(Locale::from_preference(&preferences.language)),
             auto_login: State::new(preferences.auto_login),
             auto_login_user: State::new(preferences.auto_login_user),
             device_name: State::new(preferences.device_name),
@@ -2098,7 +2101,7 @@ impl App for SettingsApp {
     }
 
     fn body(&self, _context: &ViewContext) -> Self::Body {
-        self.settings_view()
+        Box::new(Overlay::new().content(self.settings_view()).overlay(self.photo.panel.clone()))
     }
 
     fn window_for(&self, window: viewkit::app::WindowId) -> WindowOptions {
@@ -2118,6 +2121,7 @@ impl App for SettingsApp {
     }
 
     fn close_requested(&mut self) -> bool {
+        if self.photo.saving() { return false; }
         let snapshot = self.current_preferences();
         self.autosave.borrow_mut().save(
             &snapshot, &self.status, &self.diagnostics_consent, Preferences::save_changed,

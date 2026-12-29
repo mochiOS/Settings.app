@@ -2049,6 +2049,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "image",
  "libc",
  "mochi-user-platform",
  "mochios-appcore",
