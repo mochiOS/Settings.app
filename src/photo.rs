@@ -4,15 +4,19 @@ use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 const MENU_SIZE: u32 = 64;
-const FILES: [(&str, u32); 6] = [
+const PNG_FILES: [(&str, u32); 5] = [
     ("64.png", MENU_SIZE),
     ("128.png", 128),
     ("256.png", 256),
     ("512.png", 512),
     ("1024.png", 1024),
-    ("512.bmp", 512),
 ];
+const BITMAP: (&str, u32) = ("512.bmp", 512);
 const MAX_INPUT: usize = 16 * 1024 * 1024;
+
+fn files() -> impl Iterator<Item = (&'static str, u32)> {
+    PNG_FILES.into_iter().chain([BITMAP])
+}
 
 fn library() -> io::Result<PathBuf> {
     #[cfg(target_os = "mochios")]
@@ -76,7 +80,7 @@ fn load(root: &Path) -> io::Result<SavedPhoto> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut missing = SavedPhoto::Unreadable;
-    for (name, size) in FILES {
+    for (name, size) in files() {
         match read_variant(&active.join(name), size) {
             Ok(photo) => return Ok(SavedPhoto::Ready(photo)),
             Err(e)
@@ -153,7 +157,7 @@ fn discard(dir: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(dir)?.is_dir() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for (name, _) in FILES {
+    for (name, _) in files() {
         match fs::remove_file(dir.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -162,35 +166,38 @@ fn discard(dir: &Path) -> io::Result<()> {
     fs::remove_dir(dir)
 }
 
+fn write_variant(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 fn render(dir: &Path, source: &image::DynamicImage) -> io::Result<ImageData> {
     use image::{ImageFormat, imageops::FilterType};
     let mut preview = None;
-    for (name, size) in FILES {
-        let square = source.resize_exact(size, size, FilterType::Triangle);
-        let (format, raster) = if name.ends_with(".bmp") {
-            (
-                ImageFormat::Bmp,
-                image::DynamicImage::ImageRgb8(square.into_rgb8()),
-            )
-        } else {
-            (
-                ImageFormat::Png,
-                image::DynamicImage::ImageRgba8(square.into_rgba8()),
-            )
-        };
+    for (name, size) in PNG_FILES {
+        let square = source
+            .resize_exact(size, size, FilterType::Triangle)
+            .into_rgba8();
         let mut encoded = Cursor::new(Vec::new());
-        raster
-            .write_to(&mut encoded, format)
+        square
+            .write_to(&mut encoded, ImageFormat::Png)
             .map_err(|_| io::ErrorKind::InvalidData)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(name))?;
-        file.write_all(encoded.get_ref())?;
-        file.sync_all()?;
+        write_variant(&dir.join(name), encoded.get_ref())?;
+        if size == BITMAP.1 {
+            let rgb: image::RgbImage = image::buffer::ConvertBuffer::convert(&square);
+            encoded.get_mut().clear();
+            encoded.set_position(0);
+            rgb.write_to(&mut encoded, ImageFormat::Bmp)
+                .map_err(|_| io::ErrorKind::InvalidData)?;
+            write_variant(&dir.join(BITMAP.0), encoded.get_ref())?;
+        }
         if size == MENU_SIZE {
             preview = Some(
-                ImageData::from_rgba8(size, size, raster.into_rgba8().into_raw())
+                ImageData::from_rgba8(size, size, square.into_raw())
                     .map_err(|_| io::ErrorKind::InvalidData)?,
             );
         }
@@ -472,6 +479,47 @@ mod tests {
     }
 
     #[test]
+    fn portrait_downscales_from_the_same_center_square_for_all_six_files() {
+        let root = std::env::temp_dir().join(format!("portrait-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = image::RgbImage::from_fn(1152, 1536, |x, y| {
+            if !(192..1344).contains(&y) {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, (x / 5) as u8, ((y - 192) / 5) as u8])
+            }
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        source
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        store(&root, Some(bytes.get_ref())).unwrap();
+        let dir = root.join("profile/avatar");
+        let mut png = None;
+        for size in [64, 128, 256, 512, 1024] {
+            let img = image::open(dir.join(format!("{size}.png")))
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(img.dimensions(), (size, size));
+            for (x, y) in [(0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1)] {
+                let [r, g, b] = img.get_pixel(x, y).0;
+                assert_eq!(r, 0);
+                assert!(g.abs_diff(if x == 0 { 0 } else { 230 }) <= 3);
+                assert!(b.abs_diff(if y == 0 { 0 } else { 230 }) <= 3);
+            }
+            if size == 512 {
+                png = Some(img);
+            }
+        }
+        let bmp = image::open(dir.join("512.bmp")).unwrap();
+        assert_eq!(bmp.color(), image::ColorType::Rgb8);
+        assert_eq!(bmp.into_rgb8(), png.unwrap());
+        store(&root, None).unwrap();
+        fs::remove_dir(root.join("profile")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn complete_set_is_centered_recoverable_and_removable() {
         let root = std::env::temp_dir().join(format!(
             "settings-photo-{}-{}",
@@ -496,7 +544,7 @@ mod tests {
         let profile = root.join("profile");
         let dir = profile.join("avatar");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 6);
-        for (name, size) in FILES {
+        for (name, size) in files() {
             let data = fs::read(dir.join(name)).unwrap();
             let format = image::guess_format(&data).unwrap();
             assert_eq!(
