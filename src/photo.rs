@@ -109,8 +109,24 @@ fn read_variant(path: &Path, size: u32) -> io::Result<ImageData> {
     if bytes.len() as u64 > cap || reader.into_dimensions().ok() != Some((size, size)) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    ImageData::thumbnail_from_bytes(&bytes, MENU_SIZE, MENU_SIZE)
+    let decoded = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let pixels = if size == MENU_SIZE {
+        decoded.into_rgba8()
+    } else {
+        resized_photo(&photo_pixels(decoded), MENU_SIZE)
+    };
+    ImageData::from_rgba8(MENU_SIZE, MENU_SIZE, pixels.into_raw())
         .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+// The weighted RGBA16 buffer alone can cost eight bytes per cropped pixel.
+fn check_photo_budget(width: u32, height: u32, alpha: bool) -> io::Result<()> {
+    const MAX_WEIGHTED: u64 = 128 * 1024 * 1024;
+    if alpha && u64::from(width.min(height)).pow(2) > MAX_WEIGHTED / 8 {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(())
 }
 
 fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
@@ -133,6 +149,8 @@ fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
     limits.max_alloc = Some(MAX_DECODED);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(invalid)?;
+    let (width, height) = decoder.dimensions();
+    check_photo_budget(width, height, decoder.color_type().has_alpha())?;
     if decoder.total_bytes() > MAX_DECODED {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -140,6 +158,9 @@ fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(invalid)?;
     image.apply_orientation(orientation);
     let edge = image.width().min(image.height());
+    if width == height {
+        return Ok(image);
+    }
     Ok(image.crop_imm(
         (image.width() - edge) / 2,
         (image.height() - edge) / 2,
@@ -175,20 +196,56 @@ fn write_variant(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn render(dir: &Path, source: &image::DynamicImage) -> io::Result<ImageData> {
-    use image::{ImageFormat, imageops::FilterType};
+// Triangle filtering operates on independent channels. Weight colors by
+// coverage first so invisible source pixels cannot tint the visible edge.
+fn photo_pixels(source: image::DynamicImage) -> image::DynamicImage {
+    if !source.color().has_alpha() {
+        return source;
+    }
+    let rgba = source.into_rgba8();
+    if rgba.pixels().all(|p| p[3] == 255) {
+        return image::DynamicImage::ImageRgba8(rgba);
+    }
+    let weighted = image::ImageBuffer::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0.map(u16::from);
+        image::Rgba([r * a, g * a, b * a, 255 * a])
+    });
+    image::DynamicImage::ImageRgba16(weighted)
+}
+
+fn resized_photo(source: &image::DynamicImage, size: u32) -> image::RgbaImage {
+    let scaled = source.resize_exact(size, size, image::imageops::FilterType::Triangle);
+    let image::DynamicImage::ImageRgba16(weighted) = scaled else {
+        return scaled.into_rgba8();
+    };
+    image::RgbaImage::from_fn(size, size, |x, y| {
+        let [r, g, b, a] = weighted.get_pixel(x, y).0.map(u32::from);
+        let alpha = (a + 127) / 255;
+        if alpha == 0 {
+            return image::Rgba([0; 4]);
+        }
+        let channel = |c: u32| ((c * 255 + a / 2) / a).min(255) as u8;
+        image::Rgba([channel(r), channel(g), channel(b), alpha as u8])
+    })
+}
+
+fn render(dir: &Path, source: image::DynamicImage) -> io::Result<ImageData> {
+    use image::ImageFormat;
+    let source = photo_pixels(source);
     let mut preview = None;
     for (name, size) in PNG_FILES {
-        let square = source
-            .resize_exact(size, size, FilterType::Triangle)
-            .into_rgba8();
+        let square = resized_photo(&source, size);
         let mut encoded = Cursor::new(Vec::new());
         square
             .write_to(&mut encoded, ImageFormat::Png)
             .map_err(|_| io::ErrorKind::InvalidData)?;
         write_variant(&dir.join(name), encoded.get_ref())?;
         if size == BITMAP.1 {
-            let rgb: image::RgbImage = image::buffer::ConvertBuffer::convert(&square);
+            // The 24-bit fallback has no alpha channel.
+            let rgb = image::RgbImage::from_fn(size, size, |x, y| {
+                let [r, g, b, a] = square.get_pixel(x, y).0.map(u16::from);
+                image::Rgb([r, g, b].map(|c| (255 - ((255 - c) * a + 127) / 255) as u8))
+            });
             encoded.get_mut().clear();
             encoded.set_position(0);
             rgb.write_to(&mut encoded, ImageFormat::Bmp)
@@ -314,7 +371,7 @@ fn publish(
     let source = decode(bytes)?;
     fs::create_dir(&stage)?;
     let result = (|| {
-        let preview = render(&stage, &source)?;
+        let preview = render(&stage, source)?;
         sync(&stage)?;
         let replacing = active.try_exists()?;
         if replacing {
@@ -554,8 +611,8 @@ impl ProfilePhoto {
         } else if let Some(error) = self.editor.failed.get() {
             content = content.child(Text::caption(match error {
                 io::ErrorKind::FileTooLarge => l.text(
-                    "Choose a photo up to 16 MiB.",
-                    "16 MiB 以下の写真を選択してください。",
+                    "Use up to 16 MiB. For images with alpha, keep the shorter side at 4096 px or less.",
+                    "16 MiB 以下の写真を選んでください。透過対応の画像は短辺 4096 px までです。",
                 ),
                 io::ErrorKind::InvalidData => l.text(
                     "Choose a readable PNG, JPEG or WebP image.",
@@ -787,6 +844,50 @@ mod tests {
         assert!(matches!(confirm(&root).unwrap().visible, SavedPhoto::Empty));
         assert!(!stage.exists());
         fs::remove_dir(profile).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn bounds_the_weighted_crop_before_decoding() {
+        assert!(check_photo_budget(8192, 4096, true).is_ok());
+        assert!(check_photo_budget(4097, 4097, true).is_err());
+        assert!(check_photo_budget(7000, 7000, false).is_ok());
+    }
+
+    #[test]
+    fn invisible_rgb_does_not_bleed_into_resized_photos_or_the_bitmap() {
+        let root = std::env::temp_dir().join(format!("alpha-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = image::RgbaImage::from_fn(4, 4, |x, _| match x {
+            0 => image::Rgba([255, 0, 0, 0]),
+            1 => image::Rgba([0, 0, 255, 255]),
+            _ => image::Rgba([0, 0, 255, 128]),
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        source.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        store(&root, Some(bytes.get_ref())).unwrap();
+        let dir = root.join("profile/avatar");
+        for (name, size) in PNG_FILES {
+            let img = image::open(dir.join(name)).unwrap().into_rgba8();
+            assert_eq!(img.get_pixel(0, 0).0, [0; 4]);
+            let [r, g, b, a] = img.get_pixel(size / 4, 0).0;
+            assert_eq!([r, g, b], [0, 0, 255]);
+            assert!(a > 0 && a < 255);
+            assert_eq!(img.get_pixel(size - 1, 0).0, [0, 0, 255, 128]);
+        }
+        fs::write(dir.join("64.png"), b"damaged").unwrap();
+        let SavedPhoto::Ready(fallback) = load(&root).unwrap() else {
+            panic!("missing fallback");
+        };
+        for pixel in fallback.premultiplied_rgba8().chunks_exact(4) {
+            assert_eq!(pixel[0], 0);
+            assert_eq!(pixel[2], pixel[3]);
+        }
+        let bmp = image::open(dir.join("512.bmp")).unwrap().into_rgb8();
+        assert_eq!(bmp.get_pixel(0, 0).0, [255; 3]);
+        assert_eq!(bmp.get_pixel(511, 0).0, [127, 127, 255]);
+        store(&root, None).unwrap();
+        fs::remove_dir(root.join("profile")).unwrap();
         fs::remove_dir(root).unwrap();
     }
 
