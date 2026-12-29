@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 const MENU_SIZE: u32 = 64;
 const FILES: [(&str, u32); 6] = [
-    ("1024.png", 1024),
-    ("512.png", 512),
-    ("256.png", 256),
-    ("128.png", 128),
     ("64.png", MENU_SIZE),
+    ("128.png", 128),
+    ("256.png", 256),
+    ("512.png", 512),
+    ("1024.png", 1024),
     ("512.bmp", 512),
 ];
 const MAX_INPUT: usize = 16 * 1024 * 1024;
@@ -56,7 +56,17 @@ fn directory(root: &Path, create: bool) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn load(root: &Path) -> io::Result<ImageData> {
+// Never mix generations. A published directory supersedes .previous even
+// when damaged. .incoming may hold an unfinished edit or a deleted photo.
+#[derive(Clone)]
+enum SavedPhoto {
+    Empty,
+    Ready(ImageData),
+    Unreadable,
+    Unavailable,
+}
+
+fn load(root: &Path) -> io::Result<SavedPhoto> {
     let dir = directory(root, false)?;
     let mut active = dir.join("avatar");
     if !active.try_exists()? {
@@ -65,15 +75,36 @@ fn load(root: &Path) -> io::Result<ImageData> {
     if !fs::symlink_metadata(&active)?.is_dir() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let path = active.join("64.png");
-    let meta = fs::symlink_metadata(&path)?;
-    if !meta.is_file() || meta.len() > 512 * 1024 {
+    let mut missing = SavedPhoto::Unreadable;
+    for (name, size) in FILES {
+        match read_variant(&active.join(name), size) {
+            Ok(photo) => return Ok(SavedPhoto::Ready(photo)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                ) => {}
+            Err(_) => missing = SavedPhoto::Unavailable,
+        }
+    }
+    Ok(missing)
+}
+
+fn read_variant(path: &Path, size: u32) -> io::Result<ImageData> {
+    let cap = u64::from(size).pow(2) * 4 + 65536;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > cap {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?
-        .take(512 * 1024)
+        .take(cap + 1)
         .read_to_end(&mut bytes)?;
+    let format = image::ImageFormat::from_path(path).map_err(|_| io::ErrorKind::InvalidData)?;
+    let reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
+    if bytes.len() as u64 > cap || reader.into_dimensions().ok() != Some((size, size)) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     ImageData::thumbnail_from_bytes(&bytes, MENU_SIZE, MENU_SIZE)
         .map_err(|_| io::ErrorKind::InvalidData.into())
 }
@@ -215,8 +246,8 @@ fn store(root: &Path, bytes: Option<&[u8]>) -> io::Result<Option<ImageData>> {
 #[derive(Clone)]
 struct Editor {
     busy: State<bool>,
-    failed: State<bool>,
-    changed: State<Option<Option<ImageData>>>,
+    failed: State<Option<io::ErrorKind>>,
+    changed: State<Option<SavedPhoto>>,
     subscription: Rc<RefCell<Option<UiSubscription>>>,
 }
 
@@ -225,20 +256,21 @@ impl Editor {
         if self.busy.get() {
             return;
         }
-        self.failed.set(false);
-        let (tx, rx) = mpsc::sync_channel(1);
+        self.failed.set(None);
+        let (tx, rx) = mpsc::sync_channel::<io::Result<Option<ImageData>>>(1);
         let (busy, failed, changed) =
             (self.busy.clone(), self.failed.clone(), self.changed.clone());
         let Ok(subscription) = UiSubscription::new(move || {
             if let Ok(result) = rx.try_recv() {
                 match result {
-                    Ok(value) => changed.set(Some(value)),
-                    Err(_) => failed.set(true),
+                    Ok(Some(photo)) => changed.set(Some(SavedPhoto::Ready(photo))),
+                    Ok(None) => changed.set(Some(SavedPhoto::Empty)),
+                    Err(error) => failed.set(Some(error.kind())),
                 }
                 busy.set(false);
             }
         }) else {
-            self.failed.set(true);
+            self.failed.set(Some(io::ErrorKind::Other));
             return;
         };
         let wake = subscription.notifier();
@@ -262,14 +294,14 @@ impl Editor {
             .is_err()
         {
             self.busy.set(false);
-            self.failed.set(true);
+            self.failed.set(Some(io::ErrorKind::Other));
         }
     }
 }
 
 pub(super) struct ProfilePhoto {
     pub panel: OpenPanel,
-    initial: CatalogRead<ImageData>,
+    initial: CatalogRead<SavedPhoto>,
     editor: Editor,
 }
 
@@ -277,7 +309,7 @@ impl ProfilePhoto {
     pub fn new(locale: Locale) -> Self {
         let editor = Editor {
             busy: State::new(false),
-            failed: State::new(false),
+            failed: State::new(None),
             changed: State::new(None),
             subscription: Default::default(),
         };
@@ -309,24 +341,42 @@ impl ProfilePhoto {
         self.editor.busy.get()
     }
 
-    pub fn image(&self) -> Option<ImageData> {
+    fn saved(&self) -> SavedPhoto {
         self.editor.changed.get().unwrap_or_else(|| {
             self.initial
-                .get(|| library().and_then(|root| load(&root)).map_err(|_| ()))?
-                .ok()
+                .get(|| {
+                    let root = library().map_err(|_| ())?;
+                    match load(&root) {
+                        Ok(photo) => Ok(photo),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            Ok(SavedPhoto::Empty)
+                        }
+                        Err(_) => Err(()),
+                    }
+                })
+                .map(|result| result.unwrap_or(SavedPhoto::Unavailable))
+                .unwrap_or(SavedPhoto::Empty)
         })
+    }
+
+    pub fn image(&self) -> Option<ImageData> {
+        match self.saved() {
+            SavedPhoto::Ready(photo) => Some(photo),
+            _ => None,
+        }
     }
 
     pub fn controls(&self, l: Locale, read_only: bool) -> StackChild {
         let editor = self.editor.clone();
         let panel = self.panel.clone();
-        let enabled = !read_only && !editor.busy.get();
+        let saved = self.saved();
+        let enabled = !read_only && !editor.busy.get() && !matches!(saved, SavedPhoto::Unavailable);
         let mut row = HStack::new().gap(StackGap::Small).child(
             Button::new(l.text("Choose photo…", "写真を選択…"))
                 .enabled(enabled)
                 .on_click(move || panel.show()),
         );
-        if self.image().is_some() {
+        if matches!(saved, SavedPhoto::Ready(_) | SavedPhoto::Unreadable) {
             row = row.child(
                 Button::new(l.text("Remove photo", "写真を削除"))
                     .enabled(enabled)
@@ -339,10 +389,34 @@ impl ProfilePhoto {
             .child(row);
         if self.editor.busy.get() {
             content = content.child(Text::caption(l.text("Saving…", "保存中…")));
-        } else if self.editor.failed.get() {
+        } else if let Some(error) = self.editor.failed.get() {
+            content = content.child(Text::caption(match error {
+                io::ErrorKind::FileTooLarge => l.text(
+                    "Choose a photo up to 16 MiB.",
+                    "16 MiB 以下の写真を選択してください。",
+                ),
+                io::ErrorKind::InvalidData => l.text(
+                    "Choose a readable PNG, JPEG or WebP image.",
+                    "読み込める PNG、JPEG、WebP 画像を選択してください。",
+                ),
+                io::ErrorKind::StorageFull => l.text(
+                    "Free some disk space and try again.",
+                    "ディスクの空き容量を増やしてから、もう一度お試しください。",
+                ),
+                _ => l.text(
+                    "Could not save changes to your photo.",
+                    "プロフィール写真の変更を保存できませんでした。",
+                ),
+            }));
+        } else if matches!(saved, SavedPhoto::Unavailable) {
             content = content.child(Text::caption(l.text(
-                "Could not update photo. Use PNG, JPEG or WebP up to 16 MiB.",
-                "写真を変更できませんでした。16 MiB 以下の PNG、JPEG、WebP を選択してください。",
+                "Could not access the photo. Reopen Settings to try again.",
+                "写真にアクセスできませんでした。設定を開き直してください。",
+            )));
+        } else if matches!(saved, SavedPhoto::Unreadable) {
+            content = content.child(Text::caption(l.text(
+                "This photo is damaged. Choose a new photo or remove it.",
+                "写真を読み込めません。新しい写真を選ぶか、写真を削除してください。",
             )));
         }
         Padding::symmetric(Theme::current().spacing.large, 0.0)
@@ -355,6 +429,47 @@ impl ProfilePhoto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_menu_icon_recovers_only_from_the_same_account_and_generation() {
+        let base = std::env::temp_dir().join(format!(
+            "profile-recovery-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let user = base.join("alice");
+        let other = base.join("bob");
+        let profile = user.join("profile");
+        let live = profile.join("avatar");
+        let other_live = other.join("profile/avatar");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&other_live).unwrap();
+        let sample = image::RgbImage::from_pixel(128, 128, image::Rgb([42u8, 72, 14]));
+        sample.save(other_live.join("128.png")).unwrap();
+        for name in [".incoming", ".previous"] {
+            let scratch = profile.join(name);
+            fs::create_dir(&scratch).unwrap();
+            sample.save(scratch.join("128.png")).unwrap();
+        }
+        fs::write(live.join("64.png"), b"damaged").unwrap();
+        assert!(matches!(load(&user), Ok(SavedPhoto::Unreadable)));
+        sample.save(live.join("128.png")).unwrap();
+        let SavedPhoto::Ready(photo) = load(&user).unwrap() else {
+            panic!("secondary size unavailable")
+        };
+        assert_eq!(photo.dimensions(), (64, 64));
+        fs::remove_file(live.join("128.png")).unwrap();
+        store(&user, None).unwrap();
+        assert!(load(&user).is_err());
+        assert!(matches!(load(&other), Ok(SavedPhoto::Ready(_))));
+        discard(&other_live).unwrap();
+        for dir in [profile, user, other.join("profile"), other, base] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
 
     #[test]
     fn complete_set_is_centered_recoverable_and_removable() {
@@ -398,10 +513,10 @@ mod tests {
         }
         assert!(store(&root, Some(b"invalid")).is_err());
         fs::rename(&dir, profile.join(".previous")).unwrap();
-        assert_eq!(
-            load(&root).unwrap().premultiplied_rgba8(),
-            first.premultiplied_rgba8()
-        );
+        let SavedPhoto::Ready(restored) = load(&root).unwrap() else {
+            panic!("previous set unavailable")
+        };
+        assert_eq!(restored.premultiplied_rgba8(), first.premultiplied_rgba8());
         store(&root, Some(bytes.get_ref())).unwrap();
         assert!(!profile.join(".previous").exists());
         store(&root, None).unwrap();
