@@ -16,6 +16,8 @@ mochios-user-protocol = { git = "https://github.com/mochiOS/syscalls", package =
 mochi-user-platform = { git = "https://github.com/mochiOS/syscalls", package = "mochi-user-platform", default-features = false, features = ["std", "mboot-wifi"] }
 
 [target.'cfg(target_os = "mochios")'.dependencies]
+mochios-posix-client = { git = "https://github.com/mochiOS/syscalls", package = "mochios-posix-client", default-features = false, features = ["syscall-endpoint"] }
+mochios-filesystem-protocol = { git = "https://github.com/mochiOS/syscalls" }
 libc = { git = "https://github.com/mochiOS/libc", package = "libc" }
 
 [[bin]]

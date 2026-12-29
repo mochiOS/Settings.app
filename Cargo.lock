@@ -2053,6 +2053,8 @@ dependencies = [
  "mochi-user-platform",
  "mochios-appcore",
  "mochios-device-consent",
+ "mochios-filesystem-protocol",
+ "mochios-posix-client",
  "mochios-user-database",
  "mochios-user-protocol",
  "viewkit",

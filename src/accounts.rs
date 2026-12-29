@@ -91,6 +91,23 @@ pub(crate) fn set_password(name: &str, password: &[u8]) -> io::Result<()> {
     result
 }
 
+/// System is always read-only. Query the Data mount that holds the account database.
+pub(crate) fn data_read_only() -> bool {
+    #[cfg(target_os = "mochios")]
+    {
+        use mochios_filesystem_protocol::volume_status::READ_ONLY;
+        use mochios_posix_client::{Client, StatAtBase};
+
+        Client::from_syscall_launch_context()
+            .and_then(|client| client.volume_status_at(StatAtBase::ProcessRoot, b"/"))
+            .is_ok_and(|status| status.flags & READ_ONLY != 0)
+    }
+    #[cfg(not(target_os = "mochios"))]
+    {
+        false
+    }
+}
+
 pub(crate) fn current() -> io::Result<UserRecord> {
     #[cfg(target_os = "mochios")]
     {

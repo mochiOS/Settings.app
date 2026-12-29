@@ -16,6 +16,7 @@ enum Page {
 #[derive(Clone)]
 pub(super) struct AccountPage {
     page: State<Page>,
+    pub(super) read_only: State<bool>,
     database: State<Option<Rc<UserDatabase>>>,
     own: State<Option<u32>>,
     message: State<String>,
@@ -54,6 +55,7 @@ impl AccountPage {
     pub(super) fn new() -> Self {
         Self {
             page: State::new(Page::Home),
+            read_only: State::new(false),
             database: State::new(None),
             own: State::new(None),
             message: State::new(String::new()),
@@ -85,6 +87,7 @@ impl AccountPage {
     }
 
     fn reload(&self, l: Locale) {
+        self.read_only.set(accounts::data_read_only());
         self.database.set(None);
         self.own.set(None);
         match accounts::current().and_then(|me| {
@@ -228,7 +231,10 @@ impl SettingsApp {
     fn account_link(&self, label: &str, page: Page) -> Button {
         let a = self.account.clone();
         let scroll = self.page_scroll.clone();
-        Button::new(label.to_owned()).on_click(move || a.open(page, &scroll))
+        let browse = matches!(page, Page::Home | Page::Manage(_));
+        Button::new(label.to_owned())
+            .enabled(browse || !a.read_only.get())
+            .on_click(move || a.open(page, &scroll))
     }
 
     pub(super) fn account_header(&self) -> StackChild {
@@ -612,6 +618,19 @@ impl SettingsApp {
             a.reload(l);
         }
         let mut sections = vec![];
+        if a.read_only.get() {
+            sections.push(
+                Padding::symmetric(Theme::current().spacing.large, 0.0)
+                    .content(Text::styled(
+                        l.text(
+                            "Data is read-only. Account settings cannot be changed.",
+                            "データ領域が読み取り専用のため、アカウント設定は変更できません。",
+                        ),
+                        TextRole::Label,
+                    ))
+                    .into_stack_child(),
+            );
+        }
         if !a.message.get().is_empty() {
             sections.push(
                 Padding::symmetric(Theme::current().spacing.large, 0.0)

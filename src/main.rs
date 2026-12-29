@@ -2934,6 +2934,32 @@ mod layout_tests {
     }
 
     #[test]
+    fn protected_data_explains_disabled_account_actions_without_hiding_the_profile() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Account.index());
+            paint(&app, 640.0, &Theme::LIGHT);
+            for protected in [true, false] {
+                app.account.read_only.set(protected);
+                let (list, nodes) = paint(&app, 640.0, &Theme::DARK);
+                text_bounds(&list, "System Administrator", 200.0);
+                for label in [
+                    locale.text("Add user", "ユーザーを追加"),
+                    locale.text("Change", "変更"),
+                    locale.text("Choose", "設定"),
+                ] {
+                    let button = nodes.iter().find(|node| {
+                        node.role == AccessibilityRole::Button && node.label.as_deref() == Some(label)
+                    }).expect(label);
+                    assert_eq!(button.enabled, !protected);
+                }
+                assert_eq!(nodes.iter().any(|node| node.label.as_deref()
+                    .is_some_and(|text| text.contains(locale.text("read-only", "読み取り専用")))), protected);
+            }
+        }
+    }
+
+    #[test]
     fn account_overview_starts_with_the_signed_in_person_and_separates_credentials() {
         for locale in Locale::AVAILABLE {
             let app = app_in(locale);
