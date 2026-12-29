@@ -38,7 +38,6 @@ fn library() -> io::Result<PathBuf> {
                     .map(|h| PathBuf::from(h).join(".local/share/mochios-preview"))
             })
             .ok_or(io::ErrorKind::NotFound)?;
-        fs::create_dir_all(&root)?;
         Ok(root)
     }
 }
@@ -64,6 +63,7 @@ fn directory(root: &Path, create: bool) -> io::Result<PathBuf> {
 // when damaged. .incoming may hold an unfinished edit or a deleted photo.
 #[derive(Clone)]
 enum SavedPhoto {
+    Loading,
     Empty,
     Ready(ImageData),
     Unreadable,
@@ -246,7 +246,14 @@ fn cleanup(dir: &Path, sync: &impl Fn(&Path) -> io::Result<()>) -> io::Result<()
 fn observed(root: &Path) -> SavedPhoto {
     match load(root) {
         Ok(photo) => photo,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => SavedPhoto::Empty,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Only preview may start without a user library.
+            #[cfg(target_os = "mochios")]
+            if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+                return SavedPhoto::Unavailable;
+            }
+            SavedPhoto::Empty
+        }
         Err(_) => SavedPhoto::Unavailable,
     }
 }
@@ -389,6 +396,8 @@ impl Editor {
                     match edit {
                         Edit::Choose(file) => {
                             let bytes = file.read_limited(MAX_INPUT)?;
+                            #[cfg(not(target_os = "mochios"))]
+                            fs::create_dir_all(&root)?;
                             store(&root, Some(&bytes))
                         }
                         Edit::Remove => store(&root, None),
@@ -409,7 +418,7 @@ impl Editor {
 
 pub(super) struct ProfilePhoto {
     pub panel: OpenPanel,
-    initial: CatalogRead<SavedPhoto>,
+    initial: Rc<CatalogRead<SavedPhoto>>,
     editor: Editor,
 }
 
@@ -441,7 +450,7 @@ impl ProfilePhoto {
         );
         Self {
             panel,
-            initial: CatalogRead::new(),
+            initial: Rc::new(CatalogRead::new()),
             editor,
         }
     }
@@ -458,7 +467,7 @@ impl ProfilePhoto {
                     Ok(observed(&root))
                 })
                 .map(|result| result.unwrap_or(SavedPhoto::Unavailable))
-                .unwrap_or(SavedPhoto::Empty)
+                .unwrap_or(SavedPhoto::Loading)
         })
     }
 
@@ -501,7 +510,29 @@ impl ProfilePhoto {
         }
         let panel = self.panel.clone();
         let saved = self.saved();
-        let enabled = !read_only && !editor.busy.get() && !matches!(saved, SavedPhoto::Unavailable);
+        if matches!(saved, SavedPhoto::Unavailable) && !editor.busy.get() {
+            let initial = self.initial.clone();
+            let retry =
+                Button::new(l.text("Reload photo", "写真を再読み込み")).on_click(move || {
+                    initial.subscription.borrow_mut().take();
+                    initial.result.set(None);
+                    editor.failed.set(None);
+                    editor.changed.set(None);
+                });
+            let content = VStack::new()
+                .alignment(StackAlignment::Start)
+                .gap(StackGap::Small)
+                .child(Text::caption(l.text(
+                    "Could not access the photo.",
+                    "写真にアクセスできませんでした。",
+                )))
+                .child(retry);
+            return Padding::symmetric(Theme::current().spacing.large, 0.0)
+                .content(content)
+                .into_stack_child()
+                .flex_shrink(0.0);
+        }
+        let enabled = !read_only && !editor.busy.get() && !matches!(saved, SavedPhoto::Loading);
         let mut row = HStack::new().gap(StackGap::Small).child(
             Button::new(l.text("Choose photo…", "写真を選択…"))
                 .enabled(enabled)
@@ -539,11 +570,8 @@ impl ProfilePhoto {
                     "プロフィール写真の変更を保存できませんでした。",
                 ),
             }));
-        } else if matches!(saved, SavedPhoto::Unavailable) {
-            content = content.child(Text::caption(l.text(
-                "Could not access the photo. Reopen Settings to try again.",
-                "写真にアクセスできませんでした。設定を開き直してください。",
-            )));
+        } else if matches!(saved, SavedPhoto::Loading) {
+            content = content.child(Text::caption(l.text("Loading photo…", "写真を読み込み中…")));
         } else if matches!(saved, SavedPhoto::Unreadable) {
             content = content.child(Text::caption(l.text(
                 "This photo is damaged. Choose a new photo or remove it.",
@@ -560,6 +588,30 @@ impl ProfilePhoto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_read_failure_offers_reload_even_on_protected_data() {
+        use crate::layout_tests::{app_in, paint};
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Account.index());
+            app.photo.initial.result.set(Some(Err(())));
+            for protected in [true, false] {
+                app.account.read_only.set(protected);
+                for theme in [Theme::LIGHT, Theme::DARK] {
+                    let (_, nodes) = paint(&app, 640.0, &theme);
+                    let retry = locale.text("Reload photo", "写真を再読み込み");
+                    assert!(
+                        nodes
+                            .iter()
+                            .any(|n| n.enabled && n.label.as_deref() == Some(retry))
+                    );
+                    let choose = locale.text("Choose photo…", "写真を選択…");
+                    assert!(!nodes.iter().any(|n| n.label.as_deref() == Some(choose)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_broken_menu_icon_recovers_only_from_the_same_account_and_generation() {

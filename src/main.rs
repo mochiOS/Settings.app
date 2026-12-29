@@ -2492,14 +2492,14 @@ mod layout_tests {
         assert!(clock.label(after).ends_with("00:00 JST"));
     }
 
-    fn app_in(locale: Locale) -> SettingsApp {
+    pub(super) fn app_in(locale: Locale) -> SettingsApp {
         SettingsApp::from_preferences(Preferences {
             language: locale.preference_value().into(),
             ..Preferences::default()
         })
     }
 
-    fn paint(app: &SettingsApp, width: f32, theme: &Theme) -> (DisplayList, Vec<AccessibilityNode>) {
+    pub(super) fn paint(app: &SettingsApp, width: f32, theme: &Theme) -> (DisplayList, Vec<AccessibilityNode>) {
         let bounds = Rect::new(0.0, 0.0, width, 460.0);
         let mut list = DisplayList::new();
         let mut nodes = Vec::new();
