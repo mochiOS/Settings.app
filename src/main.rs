@@ -329,7 +329,7 @@ impl Section {
             Self::Notifications => Some(SymbolName::Bell),
             Self::Network => Some(SymbolName::Network),
             Self::Applications => Some(SymbolName::Grid),
-            Self::Account => Some(SymbolName::House),
+            Self::Account => None,
             Self::Security => Some(SymbolName::Lock),
             Self::DefaultApps => Some(SymbolName::File),
         }
@@ -427,6 +427,7 @@ struct SettingsApp {
     status: State<String>,
     status_action: ButtonInteractionState,
     account: account_page::AccountPage,
+    signed_in_name: CatalogRead<String>,
     auto_login: State<bool>,
     auto_login_user: State<String>,
     device_name: State<String>,
@@ -593,7 +594,11 @@ impl SettingsApp {
                 .reserve_symbol_space()
                 .wrap_label()
                 .selected(selected);
-            if let Some(symbol) = section.symbol() {
+            if section == Section::Account {
+                if let Some(avatar) = self.signed_in_avatar() {
+                    item = item.leading(avatar);
+                }
+            } else if let Some(symbol) = section.symbol() {
                 item = item.symbol(symbol);
             }
             rows = rows.item(item.on_select(move || {
@@ -2019,6 +2024,7 @@ impl SettingsApp {
             status: State::new(String::new()),
             status_action: ButtonInteractionState::new(),
             account: account_page::AccountPage::new(),
+            signed_in_name: CatalogRead::new(),
             auto_login: State::new(preferences.auto_login),
             auto_login_user: State::new(preferences.auto_login_user),
             device_name: State::new(preferences.device_name),
@@ -2913,6 +2919,21 @@ mod layout_tests {
     }
 
     #[test]
+    fn account_menu_identifies_the_signed_in_person_before_and_after_navigation() {
+        let app = app_in(Locale::Japanese);
+        app.signed_in_name.result.set(Some(Ok("あおい".into())));
+        for theme in [Theme::LIGHT, Theme::DARK] {
+            for section in [Section::General, Section::Network] {
+                app.section.set(section.index());
+                let (list, _) = paint(&app, 640.0, &theme);
+                let avatar = text_bounds(&list, "あ", 0.0);
+                let label = text_bounds(&list, "アカウント", 0.0);
+                assert!(avatar.origin.x + avatar.size.width <= label.origin.x);
+            }
+        }
+    }
+
+    #[test]
     fn account_overview_starts_with_the_signed_in_person_and_separates_credentials() {
         for locale in Locale::AVAILABLE {
             let app = app_in(locale);
@@ -2921,6 +2942,8 @@ mod layout_tests {
                 for width in [640.0, 1040.0] {
                     let (list, _) = paint(&app, width, &theme);
                     let profile = text_bounds(&list, "System Administrator", 200.0);
+                    assert!(text_bounds(&list, "S", 0.0).origin.x < 200.0);
+                    text_bounds(&list, "S", 200.0);
                     let login = text_bounds(&list, locale.text("Automatic login", "自動ログイン"), 200.0);
                     assert!(login.origin.y > profile.origin.y);
                     let add = text_bounds(&list, locale.text("Add user", "ユーザーを追加"), 200.0);

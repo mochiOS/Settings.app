@@ -102,7 +102,9 @@ pub(crate) fn current() -> io::Result<UserRecord> {
         Ok(UserRecord { uid: record.uid, gid: record.gid, name: record.name.into(), display_name: record.display_name.into(), home: record.home.into(), shell: record.shell.into(), password_hash: "!".into(), locked: false })
     }
     #[cfg(not(target_os = "mochios"))]
-    { Ok(UserRecord::regular("root", 0, 0)) }
+    {
+        load()?.find_uid(0).cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
 }
 
 pub(crate) fn change_own_password(current: &[u8], replacement: &[u8]) -> io::Result<()> {

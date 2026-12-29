@@ -1,6 +1,6 @@
 use super::*;
 use mochios_user_database::{FIRST_REGULAR_UID, UserDatabase, UserRecord};
-use viewkit::components::Avatar;
+use viewkit::components::{Avatar, AvatarSize};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +33,14 @@ fn title(user: &UserRecord) -> &str {
     } else {
         &user.display_name
     }
+}
+
+fn avatar(name: &str) -> Avatar {
+    let colors = Theme::current().button.accent.rest;
+    Avatar::new(name.trim().chars().take(1).collect::<String>().to_uppercase())
+        .background(colors.background)
+        .foreground(colors.foreground)
+        .accessibility_label(name)
 }
 
 fn same_account(old: &UserDatabase, new: &UserDatabase, uid: u32) -> bool {
@@ -271,6 +279,18 @@ impl SettingsApp {
             .flex_shrink(0.0)
     }
 
+    pub(super) fn signed_in_avatar(&self) -> Option<Avatar> {
+        // The selected profile may belong to another user. Only use the session owner.
+        let name = if let (Some(db), Some(uid)) = (self.account.database.get(), self.account.own.get()) {
+            title(db.find_uid(uid)?).to_owned()
+        } else {
+            self.signed_in_name
+                .get(|| accounts::current().map(|me| title(&me).to_owned()).map_err(|_| ()))?
+                .ok()?
+        };
+        Some(avatar(&name).size(AvatarSize::Small))
+    }
+
     fn profile(&self, u: &UserRecord) -> StackChild {
         let l = self.locale();
         let own = Some(u.uid) == self.account.own.get();
@@ -289,9 +309,7 @@ impl SettingsApp {
         let row = HStack::new()
             .alignment(StackAlignment::Center)
             .gap(StackGap::Medium)
-            .child(Avatar::new(
-                name.chars().take(1).collect::<String>().to_uppercase(),
-            ))
+            .child(avatar(name))
             .child(labels.layout().flex_grow(1.0));
         Padding::symmetric(Theme::current().spacing.large, 0.0)
             .content(row)
