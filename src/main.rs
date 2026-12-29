@@ -1,6 +1,7 @@
 use std::io::Write as _;
 use viewkit::theme::component_metrics::navigation as ui_size;
 mod accounts;
+mod account_page;
 mod diagnostics;
 mod locale;
 mod preferences;
@@ -18,7 +19,6 @@ use appcore::localization::{TimeZone, civil_date};
 use appcore::document::{AssociationRoles, DocumentIconFormat, DocumentIconResolver};
 use locale::Locale;
 use mochi_user_platform::mboot_wifi as wifi;
-use mochios_user_database::UserRecord;
 use preferences::{DEFAULT_FONT_SIZE, Preferences};
 use security_status::SecurityStatus;
 use viewkit::{
@@ -92,13 +92,6 @@ struct SettingsLayer<C> {
     security: Option<SecurityStatus>,
 }
 
-struct AutoLoginSwitch {
-    control: Switch,
-    enabled: State<bool>,
-    user: State<String>,
-    selected_name: Option<String>,
-}
-
 enum NotificationSwitchTarget {
     Focus,
     Application {
@@ -169,34 +162,6 @@ impl View for NotificationPreferenceSwitch {
                 let message = self.locale.text("Unable to change notification settings:", "通知設定を変更できませんでした。");
                 self.status.set(format!("{message} {error:?}"));
             }
-        }
-        result
-    }
-}
-
-impl View for AutoLoginSwitch {
-    fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
-        self.control.measure(constraints, context)
-    }
-
-    fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        self.control.paint(bounds, context);
-    }
-
-    fn handle_event(
-        &self,
-        bounds: Rect,
-        event: &ViewEvent,
-        context: &mut EventContext<'_>,
-    ) -> EventResult {
-        let was_enabled = self.enabled.get();
-        let result = self.control.handle_event(bounds, event, context);
-        if self.enabled.get() != was_enabled {
-            self.user.set(if self.enabled.get() {
-                self.selected_name.clone().unwrap_or_default()
-            } else {
-                String::new()
-            });
         }
         result
     }
@@ -364,7 +329,7 @@ impl Section {
             Self::Notifications => Some(SymbolName::Bell),
             Self::Network => Some(SymbolName::Network),
             Self::Applications => Some(SymbolName::Grid),
-            Self::Account => None,
+            Self::Account => Some(SymbolName::House),
             Self::Security => Some(SymbolName::Lock),
             Self::DefaultApps => Some(SymbolName::File),
         }
@@ -452,7 +417,7 @@ struct SettingsApp {
     slider_interactions: RefCell<BTreeMap<String, SliderInteractionState>>,
     segment_interactions: RefCell<BTreeMap<String, SegmentedControlInteractionState>>,
     autosave: Rc<RefCell<AutosaveState>>,
-    users_loaded: Cell<bool>,
+    users_loaded: Rc<Cell<bool>>,
     network_loaded: Cell<bool>,
     notifications_loaded: Cell<bool>,
     section: State<usize>,
@@ -461,14 +426,7 @@ struct SettingsApp {
     search_interaction: TextFieldInteractionState,
     status: State<String>,
     status_action: ButtonInteractionState,
-    users: State<Vec<UserRecord>>,
-    selected_user: State<usize>,
-    new_name: State<String>,
-    new_display_name: State<String>,
-    new_user_password: State<String>,
-    password: TextFieldInteractionState,
-    current_password: TextFieldInteractionState,
-    own_uid: State<Option<u32>>,
+    account: account_page::AccountPage,
     auto_login: State<bool>,
     auto_login_user: State<String>,
     device_name: State<String>,
@@ -617,18 +575,6 @@ impl SettingsApp {
             )
     }
 
-    fn secure_field(value: State<String>, placeholder: &'static str) -> StackChild {
-        TextField::new(value.binding())
-            .placeholder(placeholder)
-            .size(TextFieldSize::Medium)
-            .radius(CornerRadius::Small)
-            .secure(true)
-            .frame(
-                Theme::current().layout.compact_form_control_width,
-                Theme::current().controls.height,
-            )
-    }
-
     fn navigation_group(&self, title: &'static str, sections: &[Section]) -> StackChild {
         let locale = self.locale();
         let mut rows = SidebarSection::new(title);
@@ -638,6 +584,8 @@ impl SettingsApp {
             let search_state = self.search.clone();
             let application_detail = self.application_detail_open.clone();
             let page_scroll = self.page_scroll.clone();
+            let account = self.account.clone();
+            let users_loaded = self.users_loaded.clone();
             let mut item = SidebarItem::with_interaction(
                 self.section_interactions[section.index()].clone(),
                 section.label(locale),
@@ -649,6 +597,8 @@ impl SettingsApp {
                 item = item.symbol(symbol);
             }
             rows = rows.item(item.on_select(move || {
+                account.reset();
+                users_loaded.set(false);
                 application_detail.set(false);
                 section_state.set(section.index());
                 search_state.set(String::new());
@@ -698,6 +648,9 @@ impl SettingsApp {
     }
 
     fn detail_header(&self) -> StackChild {
+        if Section::from_index(self.section.get()) == Section::Account {
+            return self.account_header();
+        }
         let locale = self.locale();
         let section = Section::from_index(self.section.get());
         Padding::symmetric(Theme::current().spacing.large, 0.0)
@@ -725,231 +678,6 @@ impl SettingsApp {
             ))
             .into_stack_child()
             .flex_shrink(0.0)
-    }
-
-    fn account_page(&self) -> Box<dyn View + 'static> {
-        let locale = self.locale();
-        let can_manage = accounts::can_request_administration();
-        if !self.users_loaded.replace(true) {
-            self.own_uid.set(accounts::current().ok().map(|user| user.uid));
-            match accounts::load() {
-                Ok(database) => {
-                    let users = database.users().to_vec();
-                    if let Some(index) = users
-                        .iter()
-                        .position(|user| Some(user.uid) == self.own_uid.get())
-                    {
-                        self.selected_user.set(index);
-                    }
-                    self.users.set(users);
-                }
-                Err(error) => self.status.set(locale.problem("Unable to load users:", "ユーザーを読み込めませんでした。", error)),
-            }
-        }
-        let users = self.users.get();
-        let selected = self.selected_user.get().min(users.len().saturating_sub(1));
-        let selected_name = users.get(selected).map(|user| user.name.clone());
-        let is_own = users.get(selected).is_some_and(|user| Some(user.uid) == self.own_uid.get());
-        let mut user_rows = Vec::new();
-        for (index, user) in users.iter().enumerate() {
-            let selection = self.selected_user.clone();
-            let new_password = self.password.clone();
-            let current_password = self.current_password.clone();
-            user_rows.push(
-                Button::new(user.display_name.clone())
-                    .content(
-                        Padding::symmetric(0.0, Theme::current().spacing.small).content(
-                            HStack::new()
-                                .alignment(StackAlignment::Center)
-                                .gap(StackGap::Medium)
-                                .child(
-                                    Icon::new(SymbolName::House)
-                                        .size(Theme::current().layout.stepper_icon_size)
-                                        .frame(
-                                            Theme::current().layout.icon_button_size,
-                                            Theme::current().layout.icon_button_size,
-                                        ),
-                                )
-                                .child(
-                                    VStack::new()
-                                        .alignment(StackAlignment::Stretch)
-                                        .gap(StackGap::None)
-                                        .child(
-                                            Text::styled(
-                                                user.display_name.clone(),
-                                                TextRole::Label,
-                                            )
-                                            .weight(600),
-                                        )
-                                        .child(Self::secondary(format!(
-                                            "{} · {}",
-                                            user.name,
-                                            if user.uid == 0 {
-                                                locale.text("Administrator", "管理者")
-                                            } else {
-                                                locale.text("User", "ユーザー")
-                                            }
-                                        ))),
-                                ),
-                        ),
-                    )
-                    .style(if index == selected {
-                        ButtonStyle::Standard
-                    } else {
-                        ButtonStyle::Ghost
-                    })
-                    .alignment(ZStackAlignment::Leading)
-                    .on_click(move || { new_password.clear(); current_password.clear(); selection.set(index); })
-                    .height(Theme::current().layout.top_bar_height),
-            );
-        }
-        if user_rows.is_empty() {
-            user_rows.push(Self::value_row(locale.text("Users", "ユーザー"), "", locale.text("No users available", "表示できるユーザーはいません")));
-        }
-
-        let change_name = selected_name.clone();
-        let change_password = self.password.clone();
-        let current_password = self.current_password.clone();
-        let change_status = self.status.clone();
-        let change_button = Button::new(locale.text("Change", "変更"))
-            .size(ButtonSize::Small)
-            .style(ButtonStyle::Standard)
-            .enabled((is_own || can_manage) && change_name.is_some())
-            .on_click(move || {
-                let Some(name) = change_name.as_deref() else {
-                    return;
-                };
-                let password = zeroize::Zeroizing::new(change_password.value());
-                let current = zeroize::Zeroizing::new(current_password.value());
-                change_password.clear(); current_password.clear();
-                let result = if is_own { accounts::change_own_password(current.as_bytes(), password.as_bytes()) }
-                    else { accounts::set_password(name, password.as_bytes()) };
-                change_status.set(match result {
-                    Ok(()) => String::from(locale.text("Password changed.", "パスワードを変更しました。")),
-                    Err(error) => locale.problem("Unable to change password:", "パスワードを変更できませんでした。", error),
-                });
-            });
-
-        let remove_name = selected_name.clone();
-        let remove_users = self.users.clone();
-        let remove_status = self.status.clone();
-        let remove_button = Button::new(locale.text("Delete User", "ユーザーを削除"))
-            .size(ButtonSize::Small)
-            .style(ButtonStyle::Danger)
-            .enabled(can_manage && remove_name.as_deref().is_some_and(|name| name != "root"))
-            .on_click(move || {
-                let Some(name) = remove_name.as_deref() else {
-                    return;
-                };
-                match accounts::remove(name) {
-                    Ok(()) => {
-                        remove_users.set(
-                            accounts::load()
-                                .map(|database| database.users().to_vec())
-                                .unwrap_or_default(),
-                        );
-                        remove_status.set(String::from(locale.text("User deleted. Home data was kept.", "ユーザーを削除しました。ホームフォルダーのデータは残っています。")));
-                    }
-                    Err(error) => remove_status.set(locale.problem("Unable to delete user:", "ユーザーを削除できませんでした。", error)),
-                }
-            });
-
-        let add_users = self.users.clone();
-        let add_name = self.new_name.clone();
-        let add_display = self.new_display_name.clone();
-        let add_password = self.new_user_password.clone();
-        let add_status = self.status.clone();
-        let add_button = Button::new(locale.text("Add User", "ユーザーを追加"))
-            .size(ButtonSize::Small)
-            .style(ButtonStyle::Standard)
-            .enabled(can_manage)
-            .on_click(move || {
-                let name = add_name.get();
-                let display = add_display.get();
-                let mut password = add_password.get();
-                let result = accounts::add(&name, &display, password.as_bytes());
-                password.clear();
-                add_password.set(String::new());
-                if let Ok(database) = accounts::load() {
-                    add_users.set(database.users().to_vec());
-                }
-                match result {
-                    Ok(()) => {
-                        add_users.set(
-                            accounts::load()
-                                .map(|database| database.users().to_vec())
-                                .unwrap_or_default(),
-                        );
-                        add_name.set(String::new());
-                        add_display.set(String::new());
-                        add_status.set(String::from(locale.text("User added.", "ユーザーを追加しました。")));
-                    }
-                    Err(error) => add_status.set(locale.problem("Unable to add user:", "ユーザーを追加できませんでした。", error)),
-                }
-            });
-
-        let mut password_controls = HStack::new().alignment(StackAlignment::Center).gap(StackGap::Small);
-        if is_own { password_controls = password_controls.child(TextField::with_interaction(self.current_password.clone()).secure(true).placeholder(locale.text("Current password", "現在のパスワード"))); }
-        password_controls = password_controls.child(TextField::with_interaction(self.password.clone()).secure(true).placeholder(locale.text("New password", "新しいパスワード"))).child(change_button);
-        Self::page(vec![
-            Self::group(locale.text("Users", "ユーザー"), user_rows),
-            Self::group(
-                locale.text("Selected User", "選択中のユーザー"),
-                vec![
-                    Self::setting_row(
-                        locale.text("Password", "パスワード"),
-                        if is_own { locale.text("Confirm your current password to change your own password", "変更するには現在のパスワードを入力してください") } else { locale.text("Change the selected user's password", "選択中のユーザーのパスワードを変更") },
-                        password_controls,
-                    ),
-                    Self::setting_row(
-                        locale.text("Automatic Login", "自動ログイン"),
-                        locale.text("Sign in to this account when the device starts", "起動時にこのアカウントでログイン"),
-                        AutoLoginSwitch {
-                            control: self
-                                .switch("auto_login", self.auto_login.binding())
-                                .enabled(can_manage && selected_name.is_some()),
-                            enabled: self.auto_login.clone(),
-                            user: self.auto_login_user.clone(),
-                            selected_name: selected_name.clone(),
-                        },
-                    ),
-                    Self::setting_row(
-                        locale.text("Delete User", "ユーザーを削除"),
-                        locale.text("Remove the account while keeping its home data", "ホームフォルダーのデータを残してアカウントを削除"),
-                        remove_button,
-                    ),
-                ],
-            ),
-            Self::group(
-                locale.text("Add User", "ユーザーを追加"),
-                vec![
-                    Self::setting_row(
-                        locale.text("Account Name", "アカウント名"),
-                        locale.text("Used for the home directory and sign-in", "ホームフォルダーとログインに使用する名前"),
-                        Self::field(self.new_name.clone(), "account"),
-                    ),
-                    Self::setting_row(
-                        locale.text("Display Name", "表示名"),
-                        locale.text("Name shown in the interface", "画面に表示する名前"),
-                        Self::field(self.new_display_name.clone(), locale.text("Display name", "表示名")),
-                    ),
-                    Self::setting_row(
-                        locale.text("Password", "パスワード"),
-                        locale.text("Initial password; an empty password is allowed", "初期パスワードは空欄でもかまいません"),
-                        Self::secure_field(self.new_user_password.clone(), locale.text("Password", "パスワード")),
-                    ),
-                    Self::setting_row(locale.text("Create User", "ユーザーを作成"), "", add_button),
-                ],
-            ),
-            Self::group(
-                "mochiOS ID",
-                vec![Self::value_row(
-                    locale.text("Account Linking", "アカウントの連携"),
-                    locale.text("Connect this local user to a mochiOS ID", "このユーザーを mochiOS ID に連携"),
-                    locale.text("Coming later", "今後対応予定"),
-                )],
-            ),
-        ])
     }
 
     fn general_page(&self) -> Box<dyn View + 'static> {
@@ -2281,7 +2009,7 @@ impl SettingsApp {
                 pending: None,
                 failed: None,
             })),
-            users_loaded: Cell::new(false),
+            users_loaded: Rc::new(Cell::new(false)),
             network_loaded: Cell::new(false),
             notifications_loaded: Cell::new(false),
             section: State::new(Section::General.index()),
@@ -2290,14 +2018,7 @@ impl SettingsApp {
             search_interaction: TextFieldInteractionState::new(),
             status: State::new(String::new()),
             status_action: ButtonInteractionState::new(),
-            users: State::new(Vec::new()),
-            selected_user: State::new(0),
-            new_name: State::new(String::new()),
-            new_display_name: State::new(String::new()),
-            new_user_password: State::new(String::new()),
-            password: TextFieldInteractionState::new(),
-            current_password: TextFieldInteractionState::new(),
-            own_uid: State::new(None),
+            account: account_page::AccountPage::new(),
             auto_login: State::new(preferences.auto_login),
             auto_login_user: State::new(preferences.auto_login_user),
             device_name: State::new(preferences.device_name),
@@ -2444,7 +2165,7 @@ impl SettingsApp {
                     .flex_grow(1.0)
                     .flex_shrink(1.0),
             );
-        if !self.status.get().is_empty() {
+        if section != Section::Account && !self.status.get().is_empty() {
             detail = detail.child(self.status_bar());
         }
         let theme = Theme::current();
@@ -3187,6 +2908,25 @@ mod layout_tests {
                 text_bounds(&loaded, locale.text("Not set", "未設定"), 200.0);
                 text_bounds(&loaded, "Viewer", 200.0);
                 text_bounds(&loaded, locale.text("Unavailable", "取得できません"), 200.0);
+            }
+        }
+    }
+
+    #[test]
+    fn account_overview_starts_with_the_signed_in_person_and_separates_credentials() {
+        for locale in Locale::AVAILABLE {
+            let app = app_in(locale);
+            app.section.set(Section::Account.index());
+            for theme in [Theme::LIGHT, Theme::DARK, Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                for width in [640.0, 1040.0] {
+                    let (list, _) = paint(&app, width, &theme);
+                    let profile = text_bounds(&list, "System Administrator", 200.0);
+                    let login = text_bounds(&list, locale.text("Automatic login", "自動ログイン"), 200.0);
+                    assert!(login.origin.y > profile.origin.y);
+                    let add = text_bounds(&list, locale.text("Add user", "ユーザーを追加"), 200.0);
+                    assert!(add.origin.x + add.size.width <= width);
+                    assert!(!list.commands().iter().any(|c| matches!(c, DrawCommand::DrawText{command} if command.text==locale.text("Current password","現在のパスワード") || command.text==locale.text("Delete user","ユーザーを削除"))));
+                }
             }
         }
     }
