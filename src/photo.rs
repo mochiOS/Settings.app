@@ -479,6 +479,46 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_photo_write_never_publishes_partial_sizes_and_allows_retry() {
+        let root = std::env::temp_dir().join(format!(
+            "profile-interruption-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let profile = directory(&root, true).unwrap();
+        let stage = profile.join(".incoming");
+        let live = profile.join("avatar");
+        fs::create_dir(&stage).unwrap();
+        let next = image::RgbImage::from_pixel(64, 64, image::Rgb([11u8, 22, 33]));
+        next.save(stage.join("64.png")).unwrap();
+        fs::write(stage.join("256.png"), b"partial").unwrap();
+        assert!(matches!(load(&root), Err(e) if e.kind() == io::ErrorKind::NotFound));
+
+        fs::create_dir(&live).unwrap();
+        let original = image::RgbImage::from_pixel(64, 64, image::Rgb([88u8, 77, 66]));
+        original.save(live.join("64.png")).unwrap();
+        let visible_pixel = || {
+            let SavedPhoto::Ready(photo) = load(&root).unwrap() else {
+                panic!("missing saved photo")
+            };
+            photo.premultiplied_rgba8()[..4].to_vec()
+        };
+        assert_eq!(visible_pixel(), [88, 77, 66, 255]);
+        let bytes = fs::read(stage.join("64.png")).unwrap();
+        store(&root, Some(&bytes)).unwrap();
+        assert_eq!(visible_pixel(), [11, 22, 33, 255]);
+        assert!(!stage.exists());
+        assert!(!profile.join(".previous").exists());
+        for (name, size) in files() {
+            read_variant(&live.join(name), size).unwrap();
+        }
+        store(&root, None).unwrap();
+        fs::remove_dir(profile).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn portrait_downscales_from_the_same_center_square_for_all_six_files() {
         let root = std::env::temp_dir().join(format!("portrait-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
