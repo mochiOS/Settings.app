@@ -205,44 +205,129 @@ fn render(dir: &Path, source: &image::DynamicImage) -> io::Result<ImageData> {
     preview.ok_or(io::ErrorKind::InvalidData.into())
 }
 
-fn store(root: &Path, bytes: Option<&[u8]>) -> io::Result<Option<ImageData>> {
-    let dir = directory(root, bytes.is_some())?;
+struct Publication {
+    visible: SavedPhoto,
+    confirmed: bool,
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+// A previous rename may be visible but not durable yet. Never remove its
+// fallback until the containing directory has been synced successfully.
+fn prepare(
+    root: &Path,
+    create: bool,
+    sync: &impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    let dir = directory(root, create)?;
+    sync(root)?;
+    let active = dir.join("avatar");
+    let old = dir.join(".previous");
+    if old.try_exists()? && !active.try_exists()? {
+        fs::rename(&old, &active)?;
+    }
+    sync(&dir)?;
+    Ok(dir)
+}
+
+fn cleanup(dir: &Path, sync: &impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let old = dir.join(".previous");
+    let stage = dir.join(".incoming");
+    if old.try_exists()? || stage.try_exists()? {
+        discard(&old)?;
+        discard(&stage)?;
+        sync(dir)?;
+    }
+    Ok(())
+}
+
+fn observed(root: &Path) -> SavedPhoto {
+    match load(root) {
+        Ok(photo) => photo,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => SavedPhoto::Empty,
+        Err(_) => SavedPhoto::Unavailable,
+    }
+}
+
+fn require_readable(photo: SavedPhoto) -> io::Result<SavedPhoto> {
+    match photo {
+        SavedPhoto::Ready(_) => Ok(photo),
+        SavedPhoto::Unavailable => Err(io::Error::other("profile photo unavailable")),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn confirm(root: &Path) -> io::Result<Publication> {
+    let dir = prepare(root, false, &sync_directory)?;
+    let visible = if dir.join("avatar").try_exists()? {
+        require_readable(load(root)?)?
+    } else {
+        SavedPhoto::Empty
+    };
+    // Verify the new generation before retiring its fallback.
+    cleanup(&dir, &sync_directory)?;
+    Ok(Publication {
+        visible,
+        confirmed: true,
+    })
+}
+
+fn store(root: &Path, bytes: Option<&[u8]>) -> io::Result<Publication> {
+    publish(root, bytes, sync_directory)
+}
+
+fn publish(
+    root: &Path,
+    bytes: Option<&[u8]>,
+    sync: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<Publication> {
+    let dir = prepare(root, bytes.is_some(), &sync)?;
+    // Explicit deletion also handles corrupt photos. Do not discard a
+    // fallback for a transient read failure on a subsequent replacement.
+    if bytes.is_some() && dir.join(".previous").try_exists()? {
+        require_readable(load(root)?)?;
+    }
+    cleanup(&dir, &sync)?;
     let active = dir.join("avatar");
     let old = dir.join(".previous");
     let stage = dir.join(".incoming");
-    if old.try_exists()? {
-        if active.try_exists()? {
-            discard(&old)?;
-        } else {
-            fs::rename(&old, &active)?;
-        }
-    }
-    discard(&stage)?;
     let Some(bytes) = bytes else {
-        fs::rename(&active, &stage)?;
-        // The live photo is already gone. Retry leftover cleanup on the next edit.
-        let _ = discard(&stage);
-        return Ok(None);
+        // Even a failed rename can have changed the namespace. Never replay it.
+        let confirmed = fs::rename(&active, &stage).is_ok()
+            && sync(&dir).is_ok()
+            && discard(&stage).is_ok()
+            && sync(&dir).is_ok();
+        return Ok(Publication {
+            visible: observed(root),
+            confirmed,
+        });
     };
     let source = decode(bytes)?;
     fs::create_dir(&stage)?;
     let result = (|| {
         let preview = render(&stage, &source)?;
+        sync(&stage)?;
         let replacing = active.try_exists()?;
         if replacing {
             fs::rename(&active, &old)?;
+            sync(&dir)?;
         }
-        if let Err(e) = fs::rename(&stage, &active) {
-            if replacing {
-                fs::rename(&old, &active)?;
-            }
-            return Err(e);
+        // If the move or the following sync fails, the visible set may
+        // already have changed. Preserve both generations for confirmation.
+        if fs::rename(&stage, &active).is_err() {
+            return Ok(Publication {
+                visible: observed(root),
+                confirmed: false,
+            });
         }
-        // The new set is already committed. Cleanup can resume on the next edit.
-        if replacing {
-            let _ = discard(&old);
-        }
-        Ok(Some(preview))
+        let confirmed =
+            sync(&dir).is_ok() && (!replacing || (discard(&old).is_ok() && sync(&dir).is_ok()));
+        Ok(Publication {
+            visible: SavedPhoto::Ready(preview),
+            confirmed,
+        })
     })();
     if result.is_err() {
         let _ = discard(&stage);
@@ -250,28 +335,38 @@ fn store(root: &Path, bytes: Option<&[u8]>) -> io::Result<Option<ImageData>> {
     result
 }
 
+enum Edit {
+    Choose(appcore::DocumentFile),
+    Remove,
+    RetrySync,
+}
+
 #[derive(Clone)]
 struct Editor {
     busy: State<bool>,
     failed: State<Option<io::ErrorKind>>,
+    pending: State<bool>,
     changed: State<Option<SavedPhoto>>,
     subscription: Rc<RefCell<Option<UiSubscription>>>,
 }
 
 impl Editor {
-    fn start(&self, file: Option<appcore::DocumentFile>) {
+    fn start(&self, edit: Edit) {
         if self.busy.get() {
             return;
         }
         self.failed.set(None);
-        let (tx, rx) = mpsc::sync_channel::<io::Result<Option<ImageData>>>(1);
+        let (tx, rx) = mpsc::sync_channel::<io::Result<Publication>>(1);
+        let pending = self.pending.clone();
         let (busy, failed, changed) =
             (self.busy.clone(), self.failed.clone(), self.changed.clone());
         let Ok(subscription) = UiSubscription::new(move || {
             if let Ok(result) = rx.try_recv() {
                 match result {
-                    Ok(Some(photo)) => changed.set(Some(SavedPhoto::Ready(photo))),
-                    Ok(None) => changed.set(Some(SavedPhoto::Empty)),
+                    Ok(photo) => {
+                        pending.set(!photo.confirmed);
+                        changed.set(Some(photo.visible));
+                    }
                     Err(error) => failed.set(Some(error.kind())),
                 }
                 busy.set(false);
@@ -291,8 +386,14 @@ impl Editor {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
                     let root = library()?;
-                    let bytes = file.map(|f| f.read_limited(MAX_INPUT)).transpose()?;
-                    store(&root, bytes.as_deref())
+                    match edit {
+                        Edit::Choose(file) => {
+                            let bytes = file.read_limited(MAX_INPUT)?;
+                            store(&root, Some(&bytes))
+                        }
+                        Edit::Remove => store(&root, None),
+                        Edit::RetrySync => confirm(&root),
+                    }
                 })();
                 if tx.send(result).is_ok() {
                     wake.notify();
@@ -317,6 +418,7 @@ impl ProfilePhoto {
         let editor = Editor {
             busy: State::new(false),
             failed: State::new(None),
+            pending: State::new(false),
             changed: State::new(None),
             subscription: Default::default(),
         };
@@ -333,7 +435,7 @@ impl ProfilePhoto {
                 ..Default::default()
             },
             move |file| {
-                handler.start(Some(file));
+                handler.start(Edit::Choose(file));
                 Ok(())
             },
         );
@@ -353,13 +455,7 @@ impl ProfilePhoto {
             self.initial
                 .get(|| {
                     let root = library().map_err(|_| ())?;
-                    match load(&root) {
-                        Ok(photo) => Ok(photo),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            Ok(SavedPhoto::Empty)
-                        }
-                        Err(_) => Err(()),
-                    }
+                    Ok(observed(&root))
                 })
                 .map(|result| result.unwrap_or(SavedPhoto::Unavailable))
                 .unwrap_or(SavedPhoto::Empty)
@@ -375,6 +471,34 @@ impl ProfilePhoto {
 
     pub fn controls(&self, l: Locale, read_only: bool) -> StackChild {
         let editor = self.editor.clone();
+        if editor.pending.get() {
+            let busy = editor.busy.get();
+            let message = if busy {
+                l.text("Confirming changes…", "保存状態を確認中…")
+            } else if editor.failed.get().is_some() {
+                l.text(
+                    "Could not confirm changes. Check the drive and retry.",
+                    "変更を確認できませんでした。ディスクの状態を確認して再試行してください。",
+                )
+            } else {
+                l.text(
+                    "Could not confirm the saved photo. Check the current state again.",
+                    "写真の保存状態を確認できませんでした。もう一度確認してください。",
+                )
+            };
+            let retry = Button::new(l.text("Check again", "もう一度確認"))
+                .enabled(!read_only && !busy)
+                .on_click(move || editor.start(Edit::RetrySync));
+            let content = VStack::new()
+                .alignment(StackAlignment::Start)
+                .gap(StackGap::Small)
+                .child(Text::caption(message))
+                .child(retry);
+            return Padding::symmetric(Theme::current().spacing.large, 0.0)
+                .content(content)
+                .into_stack_child()
+                .flex_shrink(0.0);
+        }
         let panel = self.panel.clone();
         let saved = self.saved();
         let enabled = !read_only && !editor.busy.get() && !matches!(saved, SavedPhoto::Unavailable);
@@ -387,7 +511,7 @@ impl ProfilePhoto {
             row = row.child(
                 Button::new(l.text("Remove photo", "写真を削除"))
                     .enabled(enabled)
-                    .on_click(move || editor.start(None)),
+                    .on_click(move || editor.start(Edit::Remove)),
             );
         }
         let mut content = VStack::new()
@@ -483,7 +607,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "profile-interruption-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&root).unwrap();
         let profile = directory(&root, true).unwrap();
@@ -514,6 +641,99 @@ mod tests {
             read_variant(&live.join(name), size).unwrap();
         }
         store(&root, None).unwrap();
+        fs::remove_dir(profile).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn failed_directory_sync_preserves_fallback_until_confirmation() {
+        let root = std::env::temp_dir().join(format!(
+            "photo-sync-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 32, image::Rgb([1, 2, 3]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.get_ref();
+        let profile = root.join("profile");
+        let live = profile.join("avatar");
+        let previous = profile.join(".previous");
+        let stage = profile.join(".incoming");
+        let fail = || io::Error::from(io::ErrorKind::StorageFull);
+        assert!(publish(&root, Some(bytes), |_| Err(fail())).is_err());
+        assert!(
+            publish(&root, Some(bytes), |p| {
+                if p == stage {
+                    Err(fail())
+                } else {
+                    sync_directory(p)
+                }
+            })
+            .is_err()
+        );
+        assert!(!live.exists());
+        assert!(store(&root, Some(bytes)).unwrap().confirmed);
+        assert!(
+            publish(&root, Some(bytes), |p| {
+                if p == profile && previous.exists() {
+                    Err(fail())
+                } else {
+                    sync_directory(p)
+                }
+            })
+            .is_err()
+        );
+        assert!(matches!(observed(&root), SavedPhoto::Ready(_)));
+        let changed = publish(&root, Some(bytes), |p| {
+            if p == profile && previous.exists() && live.exists() {
+                Err(fail())
+            } else {
+                sync_directory(p)
+            }
+        })
+        .unwrap();
+        assert!(!changed.confirmed);
+        assert!(matches!(changed.visible, SavedPhoto::Ready(_)));
+        assert!(
+            prepare(&root, false, &|path| {
+                if path == profile {
+                    Err(fail())
+                } else {
+                    sync_directory(path)
+                }
+            })
+            .is_err()
+        );
+        assert!(previous.join("64.png").exists());
+        let held = profile.join("held");
+        fs::rename(&live, &held).unwrap();
+        fs::create_dir(&live).unwrap();
+        assert!(confirm(&root).is_err());
+        assert!(previous.join("64.png").exists());
+        fs::remove_dir(&live).unwrap();
+        fs::rename(&held, &live).unwrap();
+        assert!(confirm(&root).unwrap().confirmed);
+        assert!(!previous.exists());
+
+        let removed = publish(&root, None, |p| {
+            if p == profile && stage.exists() {
+                Err(fail())
+            } else {
+                sync_directory(p)
+            }
+        })
+        .unwrap();
+        assert!(!removed.confirmed);
+        assert!(matches!(removed.visible, SavedPhoto::Empty));
+        assert!(stage.join("64.png").exists());
+        assert!(matches!(confirm(&root).unwrap().visible, SavedPhoto::Empty));
+        assert!(!stage.exists());
         fs::remove_dir(profile).unwrap();
         fs::remove_dir(root).unwrap();
     }
@@ -580,7 +800,9 @@ mod tests {
         })
         .write_to(&mut bytes, image::ImageFormat::Png)
         .unwrap();
-        let first = store(&root, Some(bytes.get_ref())).unwrap().unwrap();
+        let SavedPhoto::Ready(first) = store(&root, Some(bytes.get_ref())).unwrap().visible else {
+            panic!("missing preview");
+        };
         let profile = root.join("profile");
         let dir = profile.join("avatar");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 6);
